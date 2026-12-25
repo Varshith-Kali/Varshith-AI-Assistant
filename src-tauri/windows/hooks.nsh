@@ -1,18 +1,7 @@
 ; @OpenCluely V2 NSIS installer hooks
-; 1. Cleanly stops prior instances and removes legacy v1 installs before overwrite.
-; 2. Verifies WebView2 runtime and Windows UI fonts while preserving existing user settings on update.
+; Log WebView2 runtime and Windows UI font availability during installation.
 
 !macro NSIS_HOOK_PREINSTALL
-  ; Stop any running app instances so files can always be overwritten cleanly
-  nsExec::Exec 'taskkill /F /IM OpenCluely.exe /T'
-  nsExec::Exec 'taskkill /F /IM opencluely.exe /T'
-  nsExec::Exec 'taskkill /F /IM TerminalHost.exe /T'
-  Sleep 450
-
-  ; Remove legacy v1 / previous product install directories if present
-  RMDir /r "$LOCALAPPDATA\Programs\OpenCluely"
-  RMDir /r "$LOCALAPPDATA\TerminalHost"
-
   ; Verify system UI fonts exist cleanly on Windows (bundled webfont fallback covers minimal systems)
   IfFileExists "$FONTS\segoeui.ttf" 0 +2
     DetailPrint "System UI font verified (Segoe UI present)."

@@ -1,11 +1,14 @@
 use crate::ai::orchestrator::{RoutingDecision, TaskKind, classify_task, plan_route_order};
 use crate::ai::providers::{InferenceRequest, custom_base_url, stream_provider_response};
-use crate::ai::sanitizer::StreamSanitizer;
+use crate::ai::sanitizer::{AnswerPrefix, StreamSanitizer};
 use crate::ai::usage;
 use crate::config::secrets::{load_api_key, redact_sensitive_tokens};
 use crate::config::settings::{LlmProviderId, ProviderRoute};
 use serde::Serialize;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+const WEB_RESEARCH_BUDGET: Duration = Duration::from_secs(18);
+const PROVIDER_RESPONSE_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -121,7 +124,10 @@ where
     if raw_candidates.is_empty() {
         return Err("No AI providers configured".to_string());
     }
-    let (task, modality) = classify_task(&req.user_prompt, req.image_jpeg.is_some());
+    let (mut task, modality) = classify_task(&req.user_prompt, req.image_jpeg.is_some());
+    if req.mcq && req.image_jpeg.is_none() {
+        task = TaskKind::FastText;
+    }
     if groq_reasoning_enabled
         && task == TaskKind::ComplexReasoning
         && let Some(groq) = raw_candidates.iter().find(|route| {
@@ -140,12 +146,45 @@ where
             ..groq.clone()
         });
     }
-    let (candidates, selection_reason) = plan_route_order(task, modality, raw_candidates, false)?;
-    let candidate_count = candidates.len();
+    let (candidates, mut selection_reason) =
+        plan_route_order(task, modality, raw_candidates, false)?;
+    let ungrounded_request = req.web_search.then(|| InferenceRequest {
+        web_search: false,
+        ..req.clone()
+    });
+    let mut attempts = Vec::new();
+    if req.web_search {
+        if let Some(route) = candidates
+            .iter()
+            .find(|route| route.provider == LlmProviderId::Groq)
+        {
+            attempts.push((
+                ProviderRoute {
+                    model: crate::ai::providers::GROQ_RESEARCH_MODEL.into(),
+                    ..route.clone()
+                },
+                req,
+            ));
+        }
+        attempts.extend(
+            candidates
+                .iter()
+                .filter(|route| route.provider == LlmProviderId::Gemini)
+                .map(|route| (route.clone(), req)),
+        );
+        if !attempts.is_empty() {
+            selection_reason =
+                "Web research requested; try an enabled provider's web search tool".into();
+        }
+    }
+    let plain_request = ungrounded_request.as_ref().unwrap_or(req);
+    attempts.extend(candidates.into_iter().map(|route| (route, plain_request)));
+    let candidate_count = attempts.len();
+    let research_deadline = Instant::now() + WEB_RESEARCH_BUDGET;
 
     let mut errors = Vec::new();
 
-    for (attempt_idx, route) in candidates.into_iter().enumerate() {
+    for (attempt_idx, (route, attempt_request)) in attempts.into_iter().enumerate() {
         let p_name = provider_name(route.provider);
         if usage::is_in_cooldown(p_name) {
             errors.push(format!(
@@ -159,6 +198,16 @@ where
             && route.provider != LlmProviderId::Custom
         {
             errors.push(format!("{p_name}: no API key stored"));
+            continue;
+        }
+
+        let timeout = if attempt_request.web_search {
+            research_deadline.saturating_duration_since(Instant::now())
+        } else {
+            PROVIDER_RESPONSE_TIMEOUT
+        };
+        if timeout.is_zero() {
+            errors.push(format!("{p_name}: web research time budget reached"));
             continue;
         }
 
@@ -178,6 +227,7 @@ where
         let started = Instant::now();
         usage::record_request(p_name);
         let mut sanitizer = StreamSanitizer::default();
+        let mut answer_prefix = AnswerPrefix::new(req.mcq);
         let mut emitted_any = false;
         let mut first_token_ms: Option<u64> = None;
 
@@ -192,16 +242,16 @@ where
         });
 
         let result = tokio::time::timeout(
-            std::time::Duration::from_secs(90),
+            timeout,
             stream_provider_response(
                 client,
                 route.provider,
                 &route.model,
                 route.base_url.as_deref(),
                 key.as_deref(),
-                req,
+                attempt_request,
                 |raw| {
-                    let clean = sanitizer.push(raw);
+                    let clean = answer_prefix.push(sanitizer.push(raw));
                     if !clean.is_empty() {
                         emitted_any = true;
                         if first_token_ms.is_none() {
@@ -225,7 +275,11 @@ where
 
         match result {
             Ok(()) => {
-                let tail = sanitizer.flush();
+                let mut tail = answer_prefix.push(sanitizer.flush());
+                tail.push_str(&answer_prefix.flush());
+                if req.web_search && !attempt_request.web_search {
+                    tail.push_str("\n\n*Web verification unavailable for this answer.*");
+                }
                 if !tail.is_empty() {
                     emit(StreamDelta {
                         request_id: request_id.to_string(),
@@ -253,7 +307,9 @@ where
             }
             Err(err) => {
                 let safe_err = redact_sensitive_tokens(&err);
-                usage::record_failure(p_name, &safe_err, usage::is_rate_limit_error(&safe_err));
+                let rate_limited =
+                    !attempt_request.web_search && usage::is_rate_limit_error(&safe_err);
+                usage::record_failure(p_name, &safe_err, rate_limited);
                 if emitted_any {
                     emit(StreamDelta {
                         request_id: request_id.to_string(),

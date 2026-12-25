@@ -41,7 +41,7 @@ export interface AppBootstrapPayload {
 }
 
 export const defaultSettings: AppSettings = {
-  codingLanguage: 'cpp',
+  codingLanguage: 'python',
   activeSkill: 'auto',
   personalKbEnabled: false,
   groqReasoningEnabled: false,

@@ -1,3 +1,4 @@
+use crate::ai::orchestrator::{TaskKind, classify_task};
 use crate::config::settings::LlmProviderId;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -19,7 +20,11 @@ pub struct InferenceRequest {
     pub history: Vec<ChatMessage>,
     pub user_prompt: String,
     pub image_jpeg: Option<Vec<u8>>,
+    pub web_search: bool,
+    pub mcq: bool,
 }
+
+pub const GROQ_RESEARCH_MODEL: &str = "openai/gpt-oss-20b";
 
 /// The default Custom route URL. It is a placeholder and must never receive prompts.
 pub const CUSTOM_PLACEHOLDER_BASE_URL: &str = "https://api.example.com/v1";
@@ -183,6 +188,8 @@ where
         );
     }
     let url = endpoint_for_provider(provider, base_url, model);
+    let groq_search =
+        req.web_search && provider == LlmProviderId::Groq && model == GROQ_RESEARCH_MODEL;
 
     let response = match provider {
         LlmProviderId::Gemini => {
@@ -210,11 +217,14 @@ where
             }
             contents.push(json!({ "role": "user", "parts": user_parts }));
 
-            let payload = json!({
+            let mut payload = json!({
                 "system_instruction": { "parts": [{ "text": req.system_prompt }] },
                 "contents": contents,
                 "generationConfig": { "temperature": 0.25 }
             });
+            if req.web_search {
+                payload["tools"] = json!([{ "google_search": {} }]);
+            }
 
             client
                 .post(url)
@@ -279,12 +289,23 @@ where
             };
             messages.push(json!({ "role": "user", "content": user_content }));
 
-            let payload = json!({
+            let mut payload = json!({
                 "model": model,
-                "stream": true,
+                "stream": !groq_search,
                 "temperature": 0.25,
                 "messages": messages
             });
+            if groq_search {
+                payload["tool_choice"] = json!("required");
+                payload["tools"] = json!([{ "type": "browser_search" }]);
+            } else if provider == LlmProviderId::Groq
+                && model == "qwen/qwen3.8-27b"
+                && req.image_jpeg.is_none()
+                && !req.web_search
+                && (req.mcq || classify_task(&req.user_prompt, false).0 == TaskKind::FastText)
+            {
+                payload["reasoning_effort"] = json!("none");
+            }
 
             let mut builder = client.post(url).json(&payload);
             if let Some(key) = api_key.filter(|k| !k.is_empty()) {
@@ -323,6 +344,14 @@ where
         return Err(web_page_error(provider, &url, status));
     }
     let mut got_text = false;
+    let mut sources = Vec::new();
+    let mut collect_sources = |data: &str| {
+        if req.web_search && provider == LlmProviderId::Gemini {
+            collect_grounding_urls(data, &mut sources);
+        } else if groq_search {
+            collect_groq_browser_urls(data, &mut sources);
+        }
+    };
     if content_type == "application/json" {
         // Some servers ignore "stream": true and send the whole reply as one JSON object.
         let body = response
@@ -335,11 +364,13 @@ where
             }
             if let Some(text) = answer_from_json(&body) {
                 on_raw_chunk(&text);
-                return Ok(());
+                collect_sources(&body);
+                got_text = true;
             }
         } else {
             // An event stream that the server labels as JSON.
             for (event, data) in sse_text_events(&body) {
+                collect_sources(&data);
                 got_text |= handle_stream_event(provider, &event, &data, &mut on_raw_chunk)?;
             }
         }
@@ -350,6 +381,7 @@ where
             if event.data.trim() == "[DONE]" || event.event == "message_stop" {
                 break;
             }
+            collect_sources(&event.data);
             got_text |=
                 handle_stream_event(provider, &event.event, &event.data, &mut on_raw_chunk)?;
         }
@@ -365,7 +397,78 @@ where
             route_hint(provider)
         ));
     }
+    if req.web_search {
+        if sources.is_empty() {
+            on_raw_chunk("\n\n*Web verification unavailable for this answer.*");
+        } else {
+            on_raw_chunk("\n\n**Web sources**\n");
+            for (index, url) in sources.iter().enumerate() {
+                on_raw_chunk(&format!("- [Source {}](<{url}>)\n", index + 1));
+            }
+        }
+    }
     Ok(())
+}
+
+fn collect_grounding_urls(data: &str, sources: &mut Vec<String>) {
+    let Ok(value) = serde_json::from_str::<Value>(data) else {
+        return;
+    };
+    let entries = value
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_else(|| std::slice::from_ref(&value));
+    for entry in entries {
+        let Some(chunks) = entry
+            .pointer("/candidates/0/groundingMetadata/groundingChunks")
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        for chunk in chunks {
+            if sources.len() == 4 {
+                return;
+            }
+            if let Some(raw) = chunk.pointer("/web/uri").and_then(Value::as_str) {
+                push_search_url(sources, raw);
+            }
+        }
+    }
+}
+
+fn collect_groq_browser_urls(data: &str, sources: &mut Vec<String>) {
+    let Ok(value) = serde_json::from_str::<Value>(data) else {
+        return;
+    };
+    let Some(tools) = value
+        .pointer("/choices/0/message/executed_tools")
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    for tool in tools {
+        if tool.get("type").and_then(Value::as_str) == Some("browser.open")
+            && let Some(output) = tool.get("output").and_then(Value::as_str)
+            && let Some(url) = output
+                .lines()
+                .take(3)
+                .find_map(|line| line.strip_prefix("L1: URL: "))
+        {
+            push_search_url(sources, url.trim());
+        }
+    }
+}
+
+fn push_search_url(sources: &mut Vec<String>, raw: &str) {
+    if sources.len() < 4
+        && let Ok(url) = reqwest::Url::parse(raw)
+        && url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && !sources.iter().any(|prior| prior == url.as_str())
+    {
+        sources.push(url.into());
+    }
 }
 
 /// Plain reason for a failed HTTP status. The reply body names some special cases.
@@ -575,6 +678,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn grounding_links_are_deduplicated_and_taken_from_search_metadata() {
+        let mut sources = Vec::new();
+        collect_grounding_urls(
+            r#"{"candidates":[{"content":{"parts":[{"text":"https://fake.example"}]},"groundingMetadata":{"groundingChunks":[{"web":{"uri":"https://docs.python.org/3/"}},{"web":{"uri":"https://docs.python.org/3/"}},{"web":{"uri":"http://insecure.example/"}}]}}]}"#,
+            &mut sources,
+        );
+        assert_eq!(sources, ["https://docs.python.org/3/"]);
+    }
+
+    #[test]
+    fn groq_browser_sources_exclude_search_queries_and_links_inside_page_content() {
+        let mut sources = Vec::new();
+        collect_groq_browser_urls(
+            r#"{"choices":[{"message":{"executed_tools":[{"type":"browser_search","output":"L1: URL: https://example.com/search"},{"type":"browser.open","output":"L0: \nL1: URL: https://docs.python.org/3/\nL2: Read https://unrelated.example/"}]}}]}"#,
+            &mut sources,
+        );
+        assert_eq!(sources, ["https://docs.python.org/3/"]);
+    }
+
+    #[test]
     fn extracts_openai_gemini_and_anthropic_sse_chunks_cleanly() {
         let openai = r#"{"choices":[{"delta":{"content":"Hello "}}]}"#;
         assert_eq!(extract_openai_sse_delta(openai).as_deref(), Some("Hello "));
@@ -730,6 +853,8 @@ mod tests {
             history: Vec::new(),
             user_prompt: "Explain sharding".into(),
             image_jpeg: None,
+            web_search: false,
+            mcq: false,
         }
     }
 

@@ -7,6 +7,54 @@ pub struct StreamSanitizer {
     active_tag: Option<&'static str>,
 }
 
+/// Start an MCQ reply at the explicit answer line when the model adds a preamble.
+pub struct AnswerPrefix(Option<String>);
+
+impl AnswerPrefix {
+    pub fn new(mcq: bool) -> Self {
+        Self(mcq.then(String::new))
+    }
+
+    pub fn push(&mut self, chunk: String) -> String {
+        let Some(pending) = &mut self.0 else {
+            return chunk;
+        };
+        pending.push_str(&chunk);
+        let mut start = 0;
+        let mut first_content = true;
+        for line in pending.split_inclusive('\n') {
+            let text = line.trim_start_matches([' ', '\t', '*', '#']);
+            if text.trim().is_empty() {
+                start += line.len();
+                continue;
+            }
+            let marked = text
+                .get(..7)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("answer:"));
+            let clear_choice = first_content
+                && matches!(
+                    text.as_bytes(),
+                    [b'A'..=b'F', b'.' | b')' | b':', b' ' | b'\t', ..]
+                );
+            if marked || clear_choice {
+                let response = pending.split_off(start);
+                self.0 = None;
+                return response;
+            }
+            first_content = false;
+            start += line.len();
+        }
+        if pending.len() > 4_096 {
+            return self.flush();
+        }
+        String::new()
+    }
+
+    pub fn flush(&mut self) -> String {
+        self.0.take().unwrap_or_default()
+    }
+}
+
 impl StreamSanitizer {
     pub fn push(&mut self, chunk: &str) -> String {
         self.buffer.push_str(chunk);
@@ -86,6 +134,26 @@ impl StreamSanitizer {
 mod tests {
     use super::*;
 
+    #[test]
+    fn mcq_stream_starts_at_the_answer_line_and_keeps_unlabeled_answers() {
+        let mut prefix = AnswerPrefix::new(true);
+        assert!(
+            prefix
+                .push("First, a definition.\n\n**Ans".into())
+                .is_empty()
+        );
+        assert_eq!(
+            prefix.push("wer:** B. Queue".into()),
+            "**Answer:** B. Queue"
+        );
+        assert_eq!(
+            prefix.push("\nIt removes the oldest item.".into()),
+            "\nIt removes the oldest item."
+        );
+        let mut unlabeled = AnswerPrefix::new(true);
+        assert!(unlabeled.push("B.".into()).is_empty());
+        assert_eq!(unlabeled.push(" Queue".into()), "B. Queue");
+    }
     #[test]
     fn strips_split_think_tags_across_single_byte_chunks() {
         let mut sanitizer = StreamSanitizer::default();

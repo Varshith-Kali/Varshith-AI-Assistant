@@ -4,11 +4,17 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{info, warn};
 use wasapi::{
-    DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat, deinitialize, initialize_mta,
+    Device, DeviceEnumerator, DeviceEventCallbacks, Direction, Role, SampleType, StreamMode,
+    WaveFormat, deinitialize, initialize_mta,
 };
+
+const RETRY_INTERVAL: Duration = Duration::from_millis(250);
+const RECOVERY_WINDOW: Duration = Duration::from_secs(10);
+const ENDPOINT_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 struct RunningWorkers {
     stop: Arc<AtomicBool>,
@@ -49,14 +55,22 @@ impl WindowsAudioCapture {
         err_tx: Option<UnboundedSender<(AudioSourceKind, String)>>,
     ) -> JoinHandle<()> {
         thread::spawn(move || {
-            let _ = initialize_mta();
-            if let Err(err) = run_wasapi_loop(source, &stop, &tx) {
+            let result = match initialize_mta().ok() {
+                Ok(()) => {
+                    let result = follow_default_endpoint(source, &stop, &tx);
+                    deinitialize();
+                    result
+                }
+                Err(err) => Err(format!("could not initialize Windows audio: {err}")),
+            };
+            if let Err(err) = result
+                && !stop.load(Ordering::Acquire)
+            {
                 warn!(?source, error = %err, "WASAPI audio stream stopped");
                 if let Some(ref etx) = err_tx {
                     let _ = etx.send((source, err));
                 }
             }
-            deinitialize();
         })
     }
 }
@@ -65,7 +79,7 @@ fn wave_format_is_float(fmt: &WaveFormat) -> bool {
     matches!(fmt.get_subformat(), Ok(SampleType::Float))
 }
 
-fn run_wasapi_loop(
+fn follow_default_endpoint(
     source: AudioSourceKind,
     stop: &AtomicBool,
     tx: &UnboundedSender<AudioChunk>,
@@ -75,10 +89,82 @@ fn run_wasapi_loop(
         AudioSourceKind::Microphone => Direction::Capture,
         AudioSourceKind::Loopback => Direction::Render,
     };
+    let route_changed = Arc::new(AtomicBool::new(false));
+    let mut callbacks = DeviceEventCallbacks::new();
+    let changed = Arc::clone(&route_changed);
+    callbacks.set_default_device_callback(move |direction, role, _| {
+        if direction == device_dir && role == Role::Console {
+            changed.store(true, Ordering::Release);
+        }
+    });
+    // Keep the registration for the lifetime of this worker. Periodic checks also
+    // cover an unavailable callback or a change while opening the stream.
+    let _registration = enumerator
+        .register_notification_callback(callbacks)
+        .inspect_err(|err| warn!(?source, error = %err, "using periodic audio endpoint checks"))
+        .ok();
 
-    let device = enumerator
-        .get_default_device(device_dir)
-        .map_err(|e| format!("no default {device_dir} audio endpoint: {e}"))?;
+    supervise_capture(stop, RECOVERY_WINDOW, |stream_started| {
+        let device = enumerator
+            .get_default_device(device_dir)
+            .map_err(|e| format!("no default {device_dir} audio endpoint: {e}"))?;
+        let endpoint_id = device.get_id().map_err(|e| e.to_string())?;
+        let mut last_check = Instant::now();
+        let default_changed = || {
+            let notified = route_changed.swap(false, Ordering::AcqRel);
+            if !notified && last_check.elapsed() < ENDPOINT_CHECK_INTERVAL {
+                return false;
+            }
+            last_check = Instant::now();
+            enumerator
+                .get_default_device(device_dir)
+                .and_then(|device| device.get_id())
+                .as_deref()
+                .ok()
+                != Some(endpoint_id.as_str())
+        };
+        capture_endpoint(source, stop, tx, &device, default_changed, stream_started)
+    })
+}
+
+/// Each source reconnects independently so changing output leaves microphone capture alone.
+fn supervise_capture(
+    stop: &AtomicBool,
+    recovery_window: Duration,
+    mut capture: impl FnMut(&mut Option<Instant>) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut first_failure = None;
+    while !stop.load(Ordering::Acquire) {
+        let mut stream_started = None;
+        match capture(&mut stream_started) {
+            // A clean exit is either an endpoint change or the user stopping.
+            Ok(()) => first_failure = None,
+            Err(err) => {
+                let now = Instant::now();
+                if stream_started.is_some_and(|time| time.elapsed() >= ENDPOINT_CHECK_INTERVAL) {
+                    first_failure = None;
+                }
+                let since = *first_failure.get_or_insert(now);
+                if now.duration_since(since) >= recovery_window {
+                    return Err(format!(
+                        "could not reconnect to the default audio device: {err}"
+                    ));
+                }
+                thread::sleep(RETRY_INTERVAL);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn capture_endpoint(
+    source: AudioSourceKind,
+    stop: &AtomicBool,
+    tx: &UnboundedSender<AudioChunk>,
+    device: &Device,
+    mut default_changed: impl FnMut() -> bool,
+    stream_started: &mut Option<Instant>,
+) -> Result<(), String> {
     let mut audio_client = device.get_iaudioclient().map_err(|e| e.to_string())?;
     let (def_period, _min_period) = audio_client
         .get_device_period()
@@ -130,8 +216,10 @@ fn run_wasapi_loop(
         .get_audiocaptureclient()
         .map_err(|e| e.to_string())?;
     audio_client.start_stream().map_err(|e| e.to_string())?;
+    *stream_started = Some(Instant::now());
     info!(
         ?source,
+        endpoint = device.get_friendlyname().as_deref().unwrap_or("unknown"),
         rate = active_rate,
         channels = active_channels,
         "WASAPI stream started"
@@ -176,16 +264,21 @@ fn run_wasapi_loop(
                 });
             }
         }
+        if default_changed() {
+            info!(
+                ?source,
+                "Windows default audio endpoint changed; reopening capture"
+            );
+            break;
+        }
     }
 
     let _ = audio_client.stop_stream();
     Ok(())
 }
 
-/// Reads every packet that waits in the capture buffer. Any capture error is fatal: Windows
-/// returns one (AUDCLNT_E_DEVICE_INVALIDATED) when the device is unplugged, disabled or
-/// changed, and the stream then delivers no more audio. Before, these errors read as "no
-/// packets", so a lost device looked like silence and no error reached the UI.
+/// Read every queued packet. Propagate errors such as device invalidation so the worker
+/// can reopen capture on the current Windows default endpoint.
 fn read_waiting_packets(
     mut next_packet_frames: impl FnMut() -> Result<u32, String>,
     mut read_packet: impl FnMut() -> Result<(), String>,
@@ -255,6 +348,34 @@ impl Drop for WindowsAudioCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_change_reopens_and_retries_a_temporarily_unavailable_endpoint() {
+        let stop = AtomicBool::new(false);
+        let mut attempts = 0;
+        supervise_capture(&stop, Duration::from_secs(2), |_| {
+            attempts += 1;
+            match attempts {
+                1 => Ok(()), // The previous endpoint is still valid, but the default changed.
+                2 => Err("Bluetooth endpoint is still opening".into()),
+                3 => {
+                    stop.store(true, Ordering::Release);
+                    Ok(())
+                }
+                _ => panic!("capture reopened after Stop"),
+            }
+        })
+        .expect("the new endpoint should resume capture in the same listener");
+        assert_eq!(attempts, 3);
+    }
+
+    #[test]
+    fn an_unavailable_endpoint_still_reports_an_error_after_recovery_expires() {
+        let stop = AtomicBool::new(false);
+        let error = supervise_capture(&stop, Duration::ZERO, |_| Err("no output device".into()))
+            .expect_err("the application must still report a device that never recovers");
+        assert!(error.contains("no output device"));
+    }
 
     #[test]
     fn a_lost_device_ends_the_stream_with_an_error() {

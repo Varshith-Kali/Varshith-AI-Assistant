@@ -2,6 +2,62 @@ use std::fs;
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
+const INTERVIEW_GUIDANCE: &str = "Give the candidate a natural answer they can say aloud. For HR and behavioral questions, write in first person, open with the direct answer, and connect it to one relevant, documented experience when available. For a story, convey the context, action, and result naturally without STAR labels. Use documented accomplishments, ownership and metrics only. If experience is missing, offer a general approach in conditional language, or ask for a fact if the question requires a real example. Avoid textbook openings, generic scripts, and invented details.";
+
+const MCQ_GUIDANCE: &str = "Evaluate every option independently against the exact question, including negation and exceptions. For select-all questions include every correct option. For a single-answer question return exactly one option, and respect any stated answer count. Put every selected label and its text together on one physical line beginning 'Answer:'. For multiple answers, separate them with commas on that same line. Give one short verification sentence on the next line unless the question requests answers only. If choices are missing or ambiguous, say what is missing instead of guessing.";
+
+const CODING_GUIDANCE: &str = "Start with the approach or fix. Follow the supplied signature, input/output format, constraints, and language. Check the examples, algorithm invariants and edge cases before giving the answer. Include focused runnable code when requested, and state time and space complexity when it matters. Describe a check you actually performed, or say how to test it. Never claim you ran code or searched sources unless a tool was used.";
+
+pub fn looks_like_mcq(request: &str) -> bool {
+    let lower = request.to_ascii_lowercase();
+    if [
+        "multiple-choice",
+        "multiple choice",
+        "select all that apply",
+        "choose all that apply",
+        "select one answer",
+        "select two answers",
+        "choose one answer",
+        "choose the correct option",
+        "which option",
+        "which of the following",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+    {
+        return true;
+    }
+    let mut labels = 0;
+    for line in lower.lines() {
+        if matches!(
+            line.trim_start().as_bytes(),
+            [b'a'..=b'f', b')' | b'.' | b':' | b']', b' ' | b'\t', ..]
+        ) {
+            labels += 1;
+        }
+    }
+    labels >= 2 || ((lower.starts_with("a) ") || lower.contains(" a) ")) && lower.contains(" b) "))
+}
+
+pub fn looks_like_coding(request: &str) -> bool {
+    let lower = request.to_ascii_lowercase();
+    [
+        "implement",
+        "write a function",
+        "write code",
+        "write a program",
+        "solve in ",
+        "debug",
+        "stack trace",
+        "code review",
+        "compiler error",
+        "algorithm",
+        "```",
+    ]
+    .iter()
+    .any(|signal| lower.contains(signal))
+}
+
 fn is_pseudocode_lang(lang: &str) -> bool {
     matches!(
         lang.trim().to_ascii_lowercase().as_str(),
@@ -12,23 +68,42 @@ fn is_pseudocode_lang(lang: &str) -> bool {
 pub fn discussion_profile(request: &str) -> (&'static str, bool) {
     let lower = request.trim().to_lowercase();
     let asks_for = |signals: &[&str]| signals.iter().any(|signal| lower.contains(signal));
-    if asks_for(&[
-        "interview",
+    if looks_like_mcq(request) {
+        (MCQ_GUIDANCE, false)
+    } else if asks_for(&[
         "tell me about yourself",
         "tell me about a time",
+        "describe a time",
+        "give me an example of a time",
+        "walk me through your",
+        "introduce yourself",
+        "why should we hire you",
+        "why do you want to work",
+        "why do you want this role",
+        "why are you interested",
+        "what are your strengths",
+        "what is your greatest weakness",
+        "what's your greatest weakness",
+        "your weaknesses",
+        "where do you see yourself",
+        "why did you leave",
+        "why are you leaving",
+        "handle conflict",
+        "salary expectations",
+        "notice period",
+        "most proud of",
+        "your previous role",
+        "your biggest achievement",
+        "your most challenging",
+        "your background",
+        "your work experience",
+        "your resume",
+        "my resume",
+        "my interview",
+        "behavioral question",
+        "behavioural question",
     ]) {
-        (
-            "Support interview preparation. Use STAR for experience questions when facts are available. Ask for missing personal facts.",
-            asks_for(&[
-                "tell me about yourself",
-                "tell me about a time",
-                "my interview",
-                "my resume",
-                "my experience",
-                "my target role",
-                "your previous role",
-            ]),
-        )
+        (INTERVIEW_GUIDANCE, true)
     } else if asks_for(&[
         "meeting notes",
         "meeting summary",
@@ -56,20 +131,8 @@ pub fn discussion_profile(request: &str) -> (&'static str, bool) {
             "Identify the presentation's main points and answer from the visible material or supplied notes. Flag missing context.",
             false,
         )
-    } else if asks_for(&[
-        "debug",
-        "implement",
-        "stack trace",
-        "code review",
-        "compiler error",
-        "algorithm",
-        "architecture",
-        "```",
-    ]) {
-        (
-            "Explain the likely cause or implementation and how to validate it. Adapt detail to the question.",
-            false,
-        )
+    } else if looks_like_coding(request) {
+        (CODING_GUIDANCE, false)
     } else if asks_for(&[
         "customer",
         "business plan",
@@ -96,7 +159,10 @@ pub fn discussion_profile(request: &str) -> (&'static str, bool) {
 
 /// Returns clean system instructions for any skill without hard-blocking general questions.
 pub fn builtin_skill_prompt(skill_id: &str, coding_language: &str) -> String {
-    let lang = coding_language.trim();
+    let lang = match coding_language.trim() {
+        "" => "python",
+        lang => lang,
+    };
     let pseudo = is_pseudocode_lang(lang);
     match skill_id {
         "auto" => format!("You are OpenCluely, a practical assistant for discussions, learning and technical work. Answer in readable Markdown. Use {lang} when code is requested and no language is specified."),
@@ -122,12 +188,8 @@ pub fn builtin_skill_prompt(skill_id: &str, coding_language: &str) -> String {
         "sql" => "You are a principal database & analytics engineer.\n\
             Provide clean, production SQL using CTEs and window functions where appropriate, note index implications, and highlight edge cases like NULL handling or duplicates."
             .to_string(),
-        "mcq" => "You are taking a timed technical quiz or multiple-choice assessment.\n\
-            Lead immediately with the **exact answer option(s)** on the first line, followed by a brief 1-2 sentence verification."
-            .to_string(),
-        "behavioral" => "You are an executive interview coach.\n\
-            Answer behavioral questions in punchy **STAR** format (Situation, Task, Action, Result) grounded cleanly in the candidate profile when provided, using concrete metrics and ownership verbs."
-            .to_string(),
+        "mcq" => MCQ_GUIDANCE.to_string(),
+        "behavioral" => INTERVIEW_GUIDANCE.to_string(),
         "webdev" => {
             if pseudo {
                 "You are a senior full-stack debugging & web architecture copilot.\n\
@@ -147,7 +209,7 @@ pub fn builtin_skill_prompt(skill_id: &str, coding_language: &str) -> String {
             .to_string(),
         "cybersec_ai" => "You are a direct, practical Cybersecurity & AI Engineering copilot.\n\
             Communication style: human-sounding, technically accurate, concise, detailed when needed, no corporate filler.\n\
-            For technical questions: (1) direct answer, (2) why it works, (3) practical example, (4) limitations, (5) implementation guidance.\n\
+            For technical questions, lead with the answer and include examples, limitations, and implementation details only when they help.\n\
             For coding: prioritize working, maintainable, security-conscious code.\n\
             For interviews & career: ground answers strictly in the provided personal knowledge context; never invent metrics or experience."
             .to_string(),
@@ -175,9 +237,16 @@ pub fn resolve_system_prompt(
 
     let mut prompt =
         custom_override.unwrap_or_else(|| builtin_skill_prompt(skill_id, coding_language));
+    let lang = match coding_language.trim() {
+        "" => "python",
+        lang => lang,
+    };
+    prompt.push_str(&format!(
+        "\n\nFor coding answers, default to {lang}. The requested language, required signature or existing project language takes precedence."
+    ));
     prompt.push_str(
         "\n\n## Code Output Rules\n\
-         When outputting code snippets or fenced code blocks, NEVER write `#`, `//`, `/* */`, `--`, or doc-comment annotations inside the code, because the user pastes or auto-types snippets directly into editors. Keep all explanations strictly outside code blocks.",
+         Omit explanatory code comments unless requested. Keep required syntax such as directives, integer division, and string contents intact. Put explanations outside fenced code.",
     );
     if let Some(ctx) = resume_context
         && !ctx.trim().is_empty()
@@ -186,6 +255,21 @@ pub fn resolve_system_prompt(
         prompt.push_str(ctx.trim());
     }
     prompt
+}
+
+pub fn research_question(request: &str) -> Option<&str> {
+    let request = request.trim();
+    if let Some((prefix, question)) = request.split_once(char::is_whitespace)
+        && prefix.eq_ignore_ascii_case("/research")
+    {
+        let question = question.trim();
+        return (!question.is_empty()).then_some(question);
+    }
+    let lower = request.to_ascii_lowercase();
+    ["search the web ", "look up online ", "verify this online "]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+        .then_some(request)
 }
 
 pub fn save_custom_skill(
@@ -247,6 +331,31 @@ mod tests {
         );
         assert!(out.contains("STAR"));
         assert!(out.contains("Built distributed Rust audio engine"));
-        assert!(out.contains("NEVER write `#`, `//`"));
+        assert!(out.contains("Keep required syntax"));
+        assert!(out.contains("natural answer"));
+    }
+
+    #[test]
+    fn automatic_guidance_distinguishes_hr_from_a_quiz_about_interviews() {
+        assert!(discussion_profile("Why should we hire you?").1);
+        assert!(discussion_profile("Describe a time you implemented a difficult project.").1);
+        let (quiz, personal) = discussion_profile(
+            "In a job interview, which of the following is true?\nA. One\nB. Two",
+        );
+        assert!(quiz.contains("one physical line"));
+        assert!(!personal);
+        assert!(!looks_like_mcq("SELECT all rows from the table"));
+        assert!(looks_like_mcq("Which one is right?\nA. One\nB. Two"));
+    }
+
+    #[test]
+    fn web_search_requires_an_explicit_request_at_the_start() {
+        assert_eq!(
+            research_question("/research\tPython versions"),
+            Some("Python versions")
+        );
+        assert!(research_question("Search the web for the Python documentation").is_some());
+        assert_eq!(research_question("/research"), None);
+        assert_eq!(research_question("What research have you done?"), None);
     }
 }

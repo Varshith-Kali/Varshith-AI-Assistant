@@ -80,6 +80,8 @@ Run the installer, then open **OpenCluely** from the Windows Start menu. The ins
 
 Profile and knowledge data are stored on your device. Relevant excerpts can be sent to your selected cloud provider when used to answer a question.
 
+For a public question that needs a live source, type `/research` followed by the question. OpenCluely tries an enabled Groq or Gemini search route and displays the links returned by the provider. If search is unavailable, the answer is marked as unverified on the web. Research requests exclude saved profile, knowledge and chat history.
+
 ---
 
 ## Quick Flow

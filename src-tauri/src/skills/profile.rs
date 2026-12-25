@@ -57,15 +57,15 @@ impl CandidateProfile {
                 }
             }
         }
-        for (label, value) in [
-            ("Display name", &self.display_name),
-            ("Technical background", &self.technical_background),
-            ("Expertise", &self.expertise),
-            ("Current projects", &self.current_projects),
-            ("Work activities", &self.work_activities),
-            ("Preferred languages", &self.preferred_languages),
-            ("Tools", &self.tools),
-            ("References", &self.reference_notes),
+        for (label, value, interview_fallback) in [
+            ("Display name", &self.display_name, false),
+            ("Technical background", &self.technical_background, false),
+            ("Expertise", &self.expertise, false),
+            ("Current projects", &self.current_projects, true),
+            ("Work activities", &self.work_activities, true),
+            ("Preferred languages", &self.preferred_languages, false),
+            ("Tools", &self.tools, false),
+            ("References", &self.reference_notes, false),
         ] {
             let relevant = value
                 .lines()
@@ -76,7 +76,12 @@ impl CandidateProfile {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            if !relevant.trim().is_empty() {
+            let relevant = if interview && interview_fallback && relevant.trim().is_empty() {
+                value.trim()
+            } else {
+                relevant.trim()
+            };
+            if !relevant.is_empty() {
                 parts.push(format!(
                     "{label}: {}",
                     relevant.chars().take(350).collect::<String>()

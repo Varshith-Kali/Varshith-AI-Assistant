@@ -181,6 +181,7 @@ impl WhisperEngine {
         model_id: WhisperModelId,
         language: &str,
         samples_16khz: &[f32],
+        is_final: bool,
     ) -> Result<String, String> {
         if samples_16khz.is_empty() {
             return Ok(String::new());
@@ -222,7 +223,15 @@ impl WhisperEngine {
             .create_state()
             .map_err(|e| format!("failed creating whisper state: {e}"))?;
 
-        let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+        let strategy = if is_final {
+            SamplingStrategy::BeamSearch {
+                beam_size: 3,
+                patience: 1.0,
+            }
+        } else {
+            SamplingStrategy::Greedy { best_of: 1 }
+        };
+        let mut params = FullParams::new(strategy);
         let threads = std::thread::available_parallelism()
             .map(|n| n.get().clamp(2, 8) as i32)
             .unwrap_or(4);

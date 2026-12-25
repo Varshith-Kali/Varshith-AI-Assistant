@@ -216,6 +216,10 @@ pub fn classify_task(prompt: &str, has_image: bool) -> (TaskKind, Modality) {
         return (TaskKind::Multimodal, Modality::TextAndImage);
     }
 
+    if crate::skills::loader::looks_like_mcq(trimmed) {
+        return (TaskKind::FastText, Modality::Text);
+    }
+
     let lower = trimmed.to_ascii_lowercase();
     let is_summary = lower.starts_with("summarize")
         || lower.contains("tldr")
@@ -249,7 +253,10 @@ pub fn classify_task(prompt: &str, has_image: bool) -> (TaskKind, Modality) {
         "```",
     ];
     let has_reasoning_signal = REASONING_SIGNALS.iter().any(|kw| lower.contains(kw));
-    if trimmed.len() > 260 || has_reasoning_signal {
+    if trimmed.len() > 260
+        || has_reasoning_signal
+        || crate::skills::loader::looks_like_coding(trimmed)
+    {
         return (TaskKind::ComplexReasoning, Modality::Text);
     }
 

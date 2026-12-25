@@ -123,7 +123,7 @@ impl AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            coding_language: "cpp".to_string(),
+            coding_language: "python".to_string(),
             active_skill: "auto".to_string(),
             audio_source_mode: AudioSourceMode::Dual,
             stt_engine: SttEngineMode::LocalWhisper,
@@ -524,7 +524,7 @@ mod tests {
     fn text_that_is_not_a_settings_object_gives_the_defaults() {
         for raw in ["", "not json", "[]", "{\"codingLanguage\":"] {
             let loaded = parse_saved_settings(raw);
-            assert_eq!(loaded.coding_language, "cpp", "{raw:?}");
+            assert_eq!(loaded.coding_language, "python", "{raw:?}");
         }
     }
 

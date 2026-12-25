@@ -48,9 +48,9 @@ export const BUILTIN_SKILLS: readonly SkillMeta[] = [
   },
   {
     id: 'behavioral',
-    name: 'Behavioral (STAR)',
+    name: 'Behavioral & HR',
     shortLabel: 'STAR',
-    description: 'Concise Situation-Task-Action-Result answers grounded in resume/JD.',
+    description: 'Natural first-person answers grounded in relevant resume experience.',
     requiresCodeLanguage: false,
   },
   {

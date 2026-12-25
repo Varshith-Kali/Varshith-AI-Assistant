@@ -103,7 +103,7 @@ describe('DropdownMenu & CommandPill interactive flow', () => {
     flushSync();
 
     const langTrigger = Array.from(target.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('C++')
+      b.textContent?.trim() === 'Py'
     ) as HTMLButtonElement;
     langTrigger.click();
     flushSync();
@@ -719,7 +719,7 @@ describe('Single-session AnswerDeck, Voice Input, Guide & Logs, and Whisper cont
     flushSync();
 
     const skillBtn = Array.from(target.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Auto') as HTMLButtonElement;
-    const langBtn = Array.from(target.querySelectorAll('button')).find((b) => b.textContent?.includes('C++')) as HTMLButtonElement;
+    const langBtn = Array.from(target.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Py') as HTMLButtonElement;
     skillBtn.click();
     flushSync();
     expect(target.querySelectorAll('[role="listbox"]')).toHaveLength(1);

@@ -767,8 +767,8 @@
                 align="right"
                 value={draft.audioSourceMode}
                 options={[
-                  { id: 'dual', label: 'Both (You + Speaker Audio)' },
-                  { id: 'loopback', label: 'Computer Speaker Only' },
+                  { id: 'dual', label: 'Both (Microphone + System Audio)' },
+                  { id: 'loopback', label: 'System Audio Only' },
                   { id: 'mic', label: 'Your Microphone Only' },
                 ]}
                 onSelect={(id) => {
@@ -780,7 +780,7 @@
             </div>
             {#if openInfoKey === 'audioSource'}
               <p class="text-[10px] text-emerald-200/90 bg-emerald-500/10 rounded-lg px-2.5 py-1.5">
-                Pick "Both" for live calls/interviews, "Computer Speaker Only" to capture video/meeting audio, or "Microphone Only" for voice chat.
+                Use Both for your mic and call audio, or System Audio Only for call audio alone. On Windows, system audio follows the default output, including Bluetooth headphones. If your meeting app has its own output setting, set it to System Default.
               </p>
             {/if}
           </div>

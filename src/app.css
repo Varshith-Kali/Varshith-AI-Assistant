@@ -33,6 +33,14 @@
   }
 }
 
+/* Keep the pointer shape consistent even over editable text and drag handles. */
+html.hud-default-cursor,
+html.hud-default-cursor *,
+html.hud-default-cursor *::before,
+html.hud-default-cursor *::after {
+  cursor: default !important;
+}
+
 .hud-surface {
   background: var(--hud-glass-bg);
   backdrop-filter: blur(22px) saturate(140%);

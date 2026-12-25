@@ -47,6 +47,7 @@
   }
 
   const surface = resolveSurface();
+  document.documentElement.classList.toggle('hud-default-cursor', surface !== 'snipper');
   const hud = createHudClient();
   const streamBatch = createStreamBatch(applyDelta);
 

@@ -65,3 +65,9 @@ The capture fixture, native IPC, response and audio checks are in [scripts/check
 | Help, logging, updates and release distribution | Settings reset, log retrieval, live GitHub statistics and the updater check passed. Signed updater installation, rollback, and settings retention across an installed update were not tested end to end. |
 
 The local README now describes capture exclusion and updater support within these limits. [Upstream GitHub README](https://github.com/TechyCSR/OpenCluely)
+
+## Windows Bluetooth audio routing
+
+System Audio follows the Windows default playback endpoint. The audio worker reopens capture when that endpoint changes and retries when Windows temporarily has no usable endpoint. Microphone capture follows the default recording endpoint independently. Choose the system default output in meeting apps that offer a separate audio setting.
+
+A Windows native test used a connected Bluetooth headset and the laptop speakers. Offline Whisper produced final transcripts on the headset, the speakers, and the headset again during a single listening session. Both switches reopened capture in about 1.5 seconds, including verification of the Windows setting. The optimized release repeated the live switches in Dual mode in 1.20 and 1.34 seconds while the default microphone was also open. Groq Whisper and Gemini Live transcribed the synthetic fixture through Bluetooth in the native test build. Temporary endpoint loss and recovery timeout passed automated tests. Physical headset power-off and reconnection were not exercised.

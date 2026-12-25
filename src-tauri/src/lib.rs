@@ -995,6 +995,7 @@ async fn dispatch_answer_prompt(
         &settings,
         &profile,
         PromptRunInput {
+            allow_web_search: req.source == "chat" && req.image_jpeg.is_none(),
             use_personal_context: matches!(req.source.as_str(), "chat" | "voice"),
             request_id: req.request_id,
             prompt: req.prompt,

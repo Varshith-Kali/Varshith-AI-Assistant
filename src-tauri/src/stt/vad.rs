@@ -151,13 +151,12 @@ pub struct TurnDetector {
     pre_roll: VecDeque<f32>,
     utterance: Vec<f32>,
     active_source: AudioSourceKind,
-    speech_threshold: f32,
 }
 
 impl TurnDetector {
     pub fn new(sample_rate: u32, silence_hangover_ms: u32) -> Self {
         let rate = sample_rate.max(8000);
-        let pre_roll_samples = ((rate as usize) * 250) / 1000;
+        let pre_roll_samples = ((rate as usize) * 420) / 1000;
         let partial_interval_samples = ((rate as usize) * 900) / 1000;
         Self {
             sample_rate: rate,
@@ -172,7 +171,6 @@ impl TurnDetector {
             pre_roll: VecDeque::with_capacity(pre_roll_samples + 1024),
             utterance: Vec::new(),
             active_source: AudioSourceKind::Microphone,
-            speech_threshold: 0.48,
         }
     }
 
@@ -191,7 +189,15 @@ impl TurnDetector {
             return TurnAction::None;
         }
         let frame_ms = ((samples.len() as u64 * 1000) / u64::from(self.sample_rate)).max(1) as u32;
-        let is_speech = speech_prob >= self.speech_threshold;
+        // Starting a turn needs stronger evidence than continuing one. Microphone
+        // speech can be quieter, especially when the mic picks up a distant speaker.
+        let speech_threshold = match (source, self.active) {
+            (AudioSourceKind::Microphone, false) => 0.42,
+            (AudioSourceKind::Microphone, true) => 0.30,
+            (AudioSourceKind::Loopback, false) => 0.48,
+            (AudioSourceKind::Loopback, true) => 0.36,
+        };
+        let is_speech = speech_prob >= speech_threshold;
 
         if !self.active {
             for &s in samples {
@@ -255,7 +261,12 @@ impl TurnDetector {
 
     fn finalize_internal(&mut self) -> TurnAction {
         let total_ms = ((self.utterance.len() as u64 * 1000) / u64::from(self.sample_rate)) as u32;
-        let out = std::mem::take(&mut self.utterance);
+        let mut out = std::mem::take(&mut self.utterance);
+        // Wait for the configured pause, but keep only its first 450ms in
+        // the recognition input to preserve quiet endings without long silence.
+        let trim_ms = self.silence_accum_ms.saturating_sub(450);
+        let trim_samples = self.sample_rate as usize * trim_ms as usize / 1000;
+        out.truncate(out.len().saturating_sub(trim_samples));
         let source = self.active_source;
         self.active = false;
         self.silence_accum_ms = 0;
@@ -343,5 +354,27 @@ mod tests {
         assert!(!is_whisper_hallucination(
             "How does a B-tree handle page splits?"
         ));
+    }
+
+    #[test]
+    fn quiet_mic_syllables_keep_a_turn_open_and_preserve_its_start() {
+        let mut detector = TurnDetector::new(16_000, 400);
+        let onset = frame(800, 0.1);
+        let syllable = frame(800, 0.2);
+        for _ in 0..7 {
+            detector.push_frame(AudioSourceKind::Microphone, &onset, 0.22);
+        }
+        detector.push_frame(AudioSourceKind::Microphone, &syllable, 0.44);
+        for _ in 0..9 {
+            assert!(!matches!(
+                detector.push_frame(AudioSourceKind::Microphone, &syllable, 0.34),
+                TurnAction::FinalizeTurn { .. }
+            ));
+        }
+        let TurnAction::FinalizeTurn { samples, .. } = detector.drain() else {
+            panic!("microphone turn was lost");
+        };
+        assert_eq!(&samples[..onset.len() * 7], onset.repeat(7));
+        assert_eq!(samples.len(), 17 * 800);
     }
 }

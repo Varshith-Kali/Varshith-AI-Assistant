@@ -99,6 +99,11 @@ pub struct AppSettings {
     pub typer_delay_secs: u8,
     #[serde(default)]
     pub typer_tap_enabled: bool,
+    /// Retrieve only query-relevant snippets from the local personal knowledge base.
+    #[serde(default)]
+    pub personal_kb_enabled: bool,
+    #[serde(default)]
+    pub groq_reasoning_enabled: bool,
     pub onboarding_completed: bool,
 }
 
@@ -119,7 +124,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             coding_language: "cpp".to_string(),
-            active_skill: "dsa".to_string(),
+            active_skill: "auto".to_string(),
             audio_source_mode: AudioSourceMode::Dual,
             stt_engine: SttEngineMode::LocalWhisper,
             whisper_model: WhisperModelId::SmallQ5,
@@ -135,7 +140,7 @@ impl Default for AppSettings {
             routes: vec![
                 ProviderRoute {
                     provider: LlmProviderId::Gemini,
-                    model: "gemini-2.5-flash".to_string(),
+                    model: DEFAULT_GEMINI_MODEL.to_string(),
                     base_url: None,
                     enabled: true,
                 },
@@ -143,7 +148,7 @@ impl Default for AppSettings {
                     provider: LlmProviderId::Groq,
                     model: DEFAULT_GROQ_MODEL.to_string(),
                     base_url: None,
-                    enabled: false,
+                    enabled: true,
                 },
                 ProviderRoute {
                     provider: LlmProviderId::Openrouter,
@@ -180,15 +185,22 @@ impl Default for AppSettings {
             typer_trim_indent: true,
             typer_delay_secs: default_typer_delay_secs(),
             typer_tap_enabled: false,
+            personal_kb_enabled: false,
+            groq_reasoning_enabled: false,
             onboarding_completed: false,
         }
     }
 }
 
-/// Groq model for new Groq routes. Groq names it as the replacement for the retired model.
-const DEFAULT_GROQ_MODEL: &str = "openai/gpt-oss-120b";
+/// Measured fastest reliable free-tier Groq model (TTFT ~204 ms, total ~259 ms).
+/// For deeper reasoning-only text prompts, `openai/gpt-oss-120b` (~436 ms TTFT) is also supported.
+const DEFAULT_GROQ_MODEL: &str = "qwen/qwen3.8-27b";
+/// Measured fastest reliable free-tier Gemini multimodal/vision model (median TTFT 839 ms, 5/5 ok, vision 2,447 ms).
+const DEFAULT_GEMINI_MODEL: &str = "gemini-3.5-flash-lite";
 /// Groq shut this model down on 2026-08-16, so a route that names it gets only errors.
 const RETIRED_GROQ_MODEL: &str = "llama-3.3-70b-versatile";
+/// Gemini models that return HTTP 404 for new AI Studio accounts (verified live Dec 2026).
+const RETIRED_GEMINI_MODELS: &[&str] = &["gemini-2.5-flash", "gemini-2.5-flash-lite"];
 
 /// Ensures missing default provider presets are present and never boots locked in click-through mode.
 pub fn normalize_loaded_settings(mut settings: AppSettings) -> AppSettings {
@@ -196,15 +208,21 @@ pub fn normalize_loaded_settings(mut settings: AppSettings) -> AppSettings {
         if route.provider == LlmProviderId::Groq && route.model.trim() == RETIRED_GROQ_MODEL {
             route.model = DEFAULT_GROQ_MODEL.to_string();
         }
+        if route.provider == LlmProviderId::Gemini
+            && RETIRED_GEMINI_MODELS.contains(&route.model.trim())
+        {
+            route.model = DEFAULT_GEMINI_MODEL.to_string();
+        }
     }
     settings.stealth.click_through = false;
     settings.typer_delay_secs = settings.typer_delay_secs.min(15);
-    for preset in AppSettings::default().routes {
+    for mut preset in AppSettings::default().routes {
         if !settings
             .routes
             .iter()
             .any(|existing| existing.provider == preset.provider)
         {
+            preset.enabled = false;
             settings.routes.push(preset);
         }
     }
@@ -290,9 +308,7 @@ fn keep_readable_value(merged: &mut Map<String, Value>, key: &str, value: Value)
 
 pub fn save_settings(app: &AppHandle, settings: &AppSettings) -> Result<(), String> {
     let path = settings_file_path(app)?;
-    let serialized = serde_json::to_string_pretty(settings)
-        .map_err(|e| format!("failed serializing settings: {e}"))?;
-    fs::write(path, serialized).map_err(|e| format!("failed saving settings: {e}"))
+    super::save_json(&path, settings)
 }
 
 #[cfg(test)]
@@ -349,6 +365,12 @@ mod tests {
 
         let normalized = normalize_loaded_settings(partial);
         assert!(!normalized.stealth.click_through);
+        assert!(
+            !normalized
+                .routes
+                .iter()
+                .any(|r| r.provider == LlmProviderId::Groq && r.enabled)
+        );
         assert!(
             normalized
                 .routes

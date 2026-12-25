@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { flushSync, mount, unmount } from 'svelte';
+import { flushSync, mount, tick, unmount } from 'svelte';
 import { describe, expect, it, vi } from 'vitest';
 import { defaultSettings } from '../stores/app.svelte';
 import SettingsDrawer from '../windows/SettingsDrawer.svelte';
@@ -46,7 +46,7 @@ function mountSkillsProfileTab(initialProfile: CandidateProfile) {
 }
 
 describe('Candidate profile Job Description in Settings', () => {
-  it('renders and saves jobDescription alongside targetRole and resumeSummary', () => {
+  it('renders and saves jobDescription alongside targetRole and resumeSummary', async () => {
     const ui = mountSkillsProfileTab({
       targetRole: 'Backend Engineer',
       resumeSummary: 'Built distributed Rust queues',
@@ -73,7 +73,7 @@ describe('Candidate profile Job Description in Settings', () => {
       b.textContent?.includes('Save Local Profile')
     ) as HTMLButtonElement;
     saveBtn.click();
-    flushSync();
+    await tick();
 
     expect(ui.onSaveProfile).toHaveBeenCalledTimes(1);
     expect(ui.onSaveProfile).toHaveBeenCalledWith({
@@ -81,8 +81,22 @@ describe('Candidate profile Job Description in Settings', () => {
       resumeSummary: 'Built distributed Rust queues',
       jobDescription: 'Own Rust + Tauri desktop capture and low-latency audio routing',
     });
-    expect(ui.target.textContent).toContain('Saved profile locally');
+    await vi.waitFor(() => expect(ui.target.textContent).toContain('Saved profile locally'));
 
+    ui.done();
+  });
+
+  it('waits for persistence and shows a save failure', async () => {
+    const ui = mountSkillsProfileTab({ targetRole: '', resumeSummary: '', jobDescription: '' });
+    let fail!: (reason: Error) => void;
+    ui.onSaveProfile.mockReturnValue(new Promise<void>((_, reject) => (fail = reject)));
+    const save = [...ui.target.querySelectorAll('button')].find((button) => button.textContent?.includes('Save Local Profile'))!;
+    save.click();
+    await tick();
+    expect(ui.target.textContent).toContain('Saving…');
+    expect(ui.target.textContent).not.toContain('Saved profile locally');
+    fail(new Error('Disk write failed'));
+    await vi.waitFor(() => expect(ui.target.querySelector('[role="status"]')?.textContent).toContain('Disk write failed'));
     ui.done();
   });
 });

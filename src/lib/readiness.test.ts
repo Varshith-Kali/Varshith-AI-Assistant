@@ -68,13 +68,14 @@ describe('feature readiness checks', () => {
     }));
     expect(checkAiReadiness(ollamaSettings, {}).ready).toBe(true);
 
-    // Setting ANY LLM key (e.g. Gemini) never blocks AI features even if another route was toggled active.
+    // A key for a disabled provider cannot authorize a fallback.
     const groqSelected = structuredClone(defaultSettings);
     groqSelected.routes = groqSelected.routes.map((r) => ({
       ...r,
       enabled: r.provider === 'groq',
     }));
-    expect(checkAiReadiness(groqSelected, { gemini: true }).ready).toBe(true);
+    expect(checkAiReadiness(groqSelected, { gemini: true }).ready).toBe(false);
+    expect(checkAiReadiness(groqSelected, { groq: true }).ready).toBe(true);
 
     // Voice-only Deepgram STT key alone must not count as an LLM key.
     expect(checkAiReadiness(s, { deepgram: true }).ready).toBe(false);

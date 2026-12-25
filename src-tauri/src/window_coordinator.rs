@@ -1,5 +1,4 @@
 use crate::config::settings::AppSettings;
-use crate::platform;
 use crate::platform::traits::{StealthConfig, StealthStatus};
 use serde::Serialize;
 use std::sync::Mutex;
@@ -60,6 +59,7 @@ struct CoordinatorState {
     pill_popover_open: bool,
     pill_banner_open: bool,
     stealth_config: StealthConfig,
+    applied_stealth: Option<StealthStatus>,
 }
 
 impl CoordinatorState {
@@ -88,6 +88,7 @@ impl Default for CoordinatorState {
             pill_popover_open: false,
             pill_banner_open: false,
             stealth_config: StealthConfig::default(),
+            applied_stealth: None,
         }
     }
 }
@@ -117,6 +118,30 @@ pub struct WindowCoordinator {
 }
 
 impl WindowCoordinator {
+    pub fn applied_stealth_status(&self) -> StealthStatus {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|state| state.applied_stealth.clone())
+            .unwrap_or_else(StealthStatus::unsupported)
+    }
+
+    fn save_applied_stealth(
+        &self,
+        pill_status: Option<StealthStatus>,
+        any_exclusion_failed: bool,
+    ) -> StealthStatus {
+        let mut status = pill_status.unwrap_or_else(StealthStatus::unsupported);
+        if any_exclusion_failed {
+            status.capture_excluded = false;
+            status.summary = "Capture exclusion could not be applied to every window".into();
+        }
+        if let Ok(mut state) = self.state.lock() {
+            state.applied_stealth = Some(status.clone());
+        }
+        status
+    }
+
     pub fn snapshot(&self) -> HudVisibilitySnapshot {
         self.state.lock().map_or_else(
             |_| HudVisibilitySnapshot {
@@ -173,12 +198,14 @@ impl WindowCoordinator {
             guard.stealth_config = settings.stealth.clone();
         }
         let mut pill_status: Option<StealthStatus> = None;
+        let mut any_exclusion_failed = false;
 
         for label in ALL_OVERLAY_LABELS {
             if let Some(win) = app.get_webview_window(label) {
                 let allow_focus = label == "settings" || label == "onboarding";
                 let per_win = per_window_stealth_config(label, &settings.stealth);
                 let st = apply_window_stealth_state(&win, &per_win, allow_focus)?;
+                any_exclusion_failed |= per_win.exclude_from_capture && !st.capture_excluded;
                 if label == "pill" {
                     pill_status = Some(st);
                 } else {
@@ -211,7 +238,7 @@ impl WindowCoordinator {
             show_focused_window(&onboarding, &settings.stealth)?;
         }
 
-        Ok(pill_status.unwrap_or_else(platform::current_stealth_status))
+        Ok(self.save_applied_stealth(pill_status, any_exclusion_failed))
     }
 
     /// Re-asserts startup onboarding/pill surfaces once the OS event loop and WebViews have booted.
@@ -234,9 +261,11 @@ impl WindowCoordinator {
     ) -> Result<StealthStatus, String> {
         if let Ok(mut guard) = self.state.lock() {
             guard.stealth_config = config.clone();
+            guard.applied_stealth = None;
         }
         let snap = self.snapshot();
         let mut pill_status: Option<StealthStatus> = None;
+        let mut any_exclusion_failed = false;
         for label in ALL_OVERLAY_LABELS {
             if let Some(win) = app.get_webview_window(label) {
                 let window_focus_allowed = label == "settings"
@@ -245,12 +274,13 @@ impl WindowCoordinator {
                     || (snap.focus_unlocked && label == "answer");
                 let per_win = per_window_stealth_config(label, config);
                 let st = apply_window_stealth_state(&win, &per_win, window_focus_allowed)?;
+                any_exclusion_failed |= per_win.exclude_from_capture && !st.capture_excluded;
                 if label == "pill" {
                     pill_status = Some(st);
                 }
             }
         }
-        let latest = pill_status.unwrap_or_else(platform::current_stealth_status);
+        let latest = self.save_applied_stealth(pill_status, any_exclusion_failed);
         let _ = app.emit("hud:stealth-changed", &latest);
         Ok(latest)
     }
@@ -971,7 +1001,7 @@ fn apply_window_stealth_state(
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = allow_focus;
-        platform::apply_window_stealth(window, config)
+        crate::platform::apply_window_stealth(window, config)
     }
 }
 

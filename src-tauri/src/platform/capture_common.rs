@@ -102,18 +102,24 @@ pub fn encode_frame_jpeg(
     max_dim: u32,
     quality: u8,
 ) -> Result<Vec<u8>, String> {
-    let img = RgbaImage::from_raw(frame.width, frame.height, frame.rgba.clone())
-        .ok_or_else(|| "invalid RGBA frame buffer dimensions".to_string())?;
+    // Borrow the RGBA buffer directly instead of cloning an 8-33 MB frame on every capture.
+    let img = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(
+        frame.width,
+        frame.height,
+        frame.rgba.as_slice(),
+    )
+    .ok_or_else(|| "invalid RGBA frame buffer dimensions".to_string())?;
 
     let (width, height) = fit_within(frame.width, frame.height, max_dim);
     let resized = if (width, height) != (frame.width, frame.height) {
         imageops::resize(&img, width, height, imageops::FilterType::Triangle)
     } else {
-        img
+        RgbaImage::from_raw(frame.width, frame.height, frame.rgba.clone())
+            .ok_or_else(|| "invalid RGBA frame buffer dimensions".to_string())?
     };
 
     let rgb = image::DynamicImage::ImageRgba8(resized).into_rgb8();
-    let mut out = Cursor::new(Vec::new());
+    let mut out = Cursor::new(Vec::with_capacity(64 * 1024));
     let mut encoder =
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality.clamp(50, 95));
     encoder

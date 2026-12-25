@@ -44,7 +44,7 @@ describe('DropdownMenu & CommandPill interactive flow', () => {
 
     const getSkillTrigger = () =>
       Array.from(target.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('DSA')
+        b.textContent?.trim() === 'Auto'
       ) as HTMLButtonElement;
 
     // 1. Open skill dropdown and pick an option even when collapsePopoversTick > 0!
@@ -163,7 +163,7 @@ describe('SettingsDrawer tabs & API key UI', () => {
 
     findTab('Skills & Profile').click();
     flushSync();
-    expect(target.textContent).toContain('Your Resume & Role Context');
+    expect(target.textContent).toContain('Personal profile');
 
     findTab('Stealth & Keys').click();
     flushSync();
@@ -223,7 +223,7 @@ describe('Onboarding Step 2 API key setup', () => {
 
     expect(target.textContent).toContain('@OpenCluely V2');
     expect(target.querySelector('.opaque-mode')).not.toBeNull();
-    expect(target.textContent).toContain('Initializing Invisible Copilot');
+    expect(target.textContent).toContain('Starting OpenCluely');
     expect(target.textContent).toContain('1,229 stars');
     expect(target.textContent).toContain('10,626 downloads');
     const skipBtn = Array.from(target.querySelectorAll('button')).find((b) =>
@@ -231,9 +231,9 @@ describe('Onboarding Step 2 API key setup', () => {
     ) as HTMLButtonElement;
     skipBtn.click();
     flushSync();
-    expect(target.textContent).toContain('Invisible on Screen Share');
-    expect(target.textContent).toContain('Invisible Audio Input');
-    expect(target.textContent).toContain('Stealth Screen & Focus');
+    expect(target.textContent).toContain('Screen Capture Exclusion');
+    expect(target.textContent).toContain('Audio Transcription');
+    expect(target.textContent).toContain('Capture and Focus Controls');
     expect(target.textContent).toContain('Snip & Code Auto-Type');
 
     const repoBadge = target.querySelector('button[title="Open TechyCSR/OpenCluely on GitHub"]') as HTMLButtonElement;
@@ -393,7 +393,7 @@ describe('AnswerDeck auto-type Play/Pause/End & Pill settings click', () => {
     flushSync();
 
     const skillBtn = Array.from(target.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('DSA')
+      b.textContent?.trim() === 'Auto'
     ) as HTMLButtonElement;
     skillBtn.click();
     flushSync();
@@ -718,7 +718,7 @@ describe('Single-session AnswerDeck, Voice Input, Guide & Logs, and Whisper cont
     });
     flushSync();
 
-    const skillBtn = Array.from(target.querySelectorAll('button')).find((b) => b.textContent?.includes('DSA')) as HTMLButtonElement;
+    const skillBtn = Array.from(target.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Auto') as HTMLButtonElement;
     const langBtn = Array.from(target.querySelectorAll('button')).find((b) => b.textContent?.includes('C++')) as HTMLButtonElement;
     skillBtn.click();
     flushSync();

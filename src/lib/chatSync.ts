@@ -34,12 +34,17 @@ function preferPrompt(incoming: string, existing: string): string {
 export function upsertAnswerInit(
   sessions: ChatSession[],
   activeChatId: string,
-  init: AnswerInitPayload
+  init: AnswerInitPayload,
+  activeIndex = 0,
+  allowCreateMissingSession = true
 ): ChatSyncResult {
   const targetId = init.sessionId || activeChatId;
   const existingSession = sessions.find((s) => s.id === targetId);
 
   if (!existingSession) {
+    if (!allowCreateMissingSession) {
+      return { sessions, activeChatId, activeIndex };
+    }
     const entry: AnswerEntry = {
       id: init.requestId,
       prompt: init.prompt,
@@ -70,6 +75,7 @@ export function upsertAnswerInit(
     const existingIdx = session.entries.findIndex((e) => e.id === init.requestId);
     if (existingIdx !== -1) {
       const prev = session.entries[existingIdx];
+      if (!prev.streaming) return session;
       const updated: AnswerEntry = {
         ...prev,
         prompt: preferPrompt(init.prompt, prev.prompt),
@@ -106,8 +112,8 @@ export function upsertAnswerInit(
 
   return {
     sessions: nextSessions,
-    activeChatId: targetId,
-    activeIndex: nextActiveIndex,
+    activeChatId,
+    activeIndex: targetId === activeChatId ? nextActiveIndex : activeIndex,
   };
 }
 
@@ -170,6 +176,7 @@ export function applyAnswerDelta(
     }
 
     const target = currentEntries[idx];
+    if (!target.streaming && (delta.kind === 'chunk' || delta.kind === 'start')) return session;
     const next: AnswerEntry = { ...target };
     if (delta.kind === 'start') {
       next.provider = delta.provider;

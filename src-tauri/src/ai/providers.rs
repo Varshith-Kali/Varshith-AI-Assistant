@@ -29,6 +29,16 @@ pub fn custom_base_url(base_url: Option<&str>) -> Option<&str> {
     base_url
         .map(str::trim)
         .filter(|u| !u.is_empty() && *u != CUSTOM_PLACEHOLDER_BASE_URL)
+        .filter(|u| {
+            reqwest::Url::parse(u).is_ok_and(|url| {
+                matches!(url.scheme(), "http" | "https")
+                    && url.host().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+            })
+        })
 }
 
 pub fn endpoint_for_provider(
@@ -337,6 +347,9 @@ where
         let mut sse = response.bytes_stream().eventsource();
         while let Some(event_res) = sse.next().await {
             let event = event_res.map_err(|e| format!("SSE stream error: {e}"))?;
+            if event.data.trim() == "[DONE]" || event.event == "message_stop" {
+                break;
+            }
             got_text |=
                 handle_stream_event(provider, &event.event, &event.data, &mut on_raw_chunk)?;
         }

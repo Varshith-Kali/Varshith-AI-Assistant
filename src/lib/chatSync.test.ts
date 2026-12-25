@@ -126,4 +126,18 @@ describe('chatSync cold-start & streaming resilience', () => {
     expect(res.activeChatId).toBe('default-chat');
     expect(res.missedInit).toBe(false);
   });
+
+  it('keeps the selected chat on delayed initialization and ignores deleted chats', () => {
+    const sessions = baseSessions();
+    sessions.push({ ...sessions[0], id: 'second', title: 'Chat 2' });
+    const init = {
+      sessionId: 'second', requestId: 'req-screen', prompt: 'Screen analysis',
+      source: 'screen', skillId: 'auto',
+    } as const;
+    const delayed = upsertAnswerInit(sessions, 'default-chat', init, 0, false);
+    expect(delayed.activeChatId).toBe('default-chat');
+    expect(delayed.sessions[1].entries[0].id).toBe('req-screen');
+    const afterDelete = upsertAnswerInit(baseSessions(), 'default-chat', init, 0, false);
+    expect(afterDelete.sessions).toHaveLength(1);
+  });
 });

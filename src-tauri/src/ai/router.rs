@@ -1,5 +1,7 @@
+use crate::ai::orchestrator::{RoutingDecision, TaskKind, classify_task, plan_route_order};
 use crate::ai::providers::{InferenceRequest, custom_base_url, stream_provider_response};
 use crate::ai::sanitizer::StreamSanitizer;
+use crate::ai::usage;
 use crate::config::secrets::{load_api_key, redact_sensitive_tokens};
 use crate::config::settings::{LlmProviderId, ProviderRoute};
 use serde::Serialize;
@@ -54,62 +56,39 @@ where
     }
 }
 
-/// Picks the routes to try, in order. Only active routes that can run are used, so a route
-/// with "Active" off never gets prompts while an active route can answer. When no active route
-/// can run, cloud routes that are not active but have a stored key are a silent backup, so a
-/// stored key never fails needlessly. Ollama and Custom routes run only when active.
+/// Only routes explicitly enabled by the user may receive request data.
 pub fn select_candidate_routes_with<F>(routes: &[ProviderRoute], has_key: F) -> Vec<ProviderRoute>
 where
     F: Fn(LlmProviderId) -> bool,
 {
-    let active: Vec<ProviderRoute> = routes
+    let mut active = Vec::new();
+    for route in routes
         .iter()
         .filter(|r| r.enabled && route_is_usable(r, &has_key))
-        .cloned()
-        .collect();
-    if !active.is_empty() {
-        return active;
-    }
-    let mut backup: Vec<ProviderRoute> = Vec::new();
-    for route in routes {
-        if !route.enabled
-            && !matches!(
-                route.provider,
-                LlmProviderId::Ollama | LlmProviderId::Custom
-            )
-            && has_key(route.provider)
-            && !backup.iter().any(|o| o.provider == route.provider)
-        {
-            backup.push(route.clone());
+    {
+        if !active.iter().any(|other: &ProviderRoute| {
+            other.provider == route.provider
+                && other.model == route.model
+                && other.base_url == route.base_url
+        }) {
+            active.push(route.clone());
         }
     }
-    backup
-}
-
-fn route_has_credentials_with<F>(route: &ProviderRoute, has_key: &F) -> bool
-where
-    F: Fn(LlmProviderId) -> bool,
-{
-    match route.provider {
-        LlmProviderId::Ollama | LlmProviderId::Custom => {
-            route.enabled && route_is_usable(route, has_key)
-        }
-        other => has_key(other),
-    }
+    active
 }
 
 pub fn ai_routes_readiness_error_with<F>(routes: &[ProviderRoute], has_key: F) -> Option<String>
 where
     F: Fn(LlmProviderId) -> bool,
 {
-    if routes.is_empty() {
+    if !routes.iter().any(|route| route.enabled) {
         return Some(
             "No AI provider enabled. Enable a model in Settings -> AI Models.".to_string(),
         );
     }
     if routes
         .iter()
-        .any(|route| route_has_credentials_with(route, &has_key))
+        .any(|route| route.enabled && route_is_usable(route, &has_key))
     {
         return None;
     }
@@ -120,7 +99,7 @@ where
     ))
 }
 
-/// Returns an actionable setup error only when NO configured provider key or active local endpoint exists.
+/// Returns an actionable setup error when no enabled route can run.
 pub fn ai_routes_readiness_error(routes: &[ProviderRoute]) -> Option<String> {
     ai_routes_readiness_error_with(routes, |p| load_api_key(provider_name(p)).is_some())
 }
@@ -131,21 +110,49 @@ pub async fn run_with_failover<F>(
     routes: &[ProviderRoute],
     request_id: &str,
     req: &InferenceRequest,
+    groq_reasoning_enabled: bool,
     mut emit: F,
 ) -> Result<(), String>
 where
     F: FnMut(StreamDelta),
 {
-    let candidates =
+    let mut raw_candidates =
         select_candidate_routes_with(routes, |p| load_api_key(provider_name(p)).is_some());
-    if candidates.is_empty() {
+    if raw_candidates.is_empty() {
         return Err("No AI providers configured".to_string());
     }
+    let (task, modality) = classify_task(&req.user_prompt, req.image_jpeg.is_some());
+    if groq_reasoning_enabled
+        && task == TaskKind::ComplexReasoning
+        && let Some(groq) = raw_candidates.iter().find(|route| {
+            route.provider == LlmProviderId::Groq
+                && matches!(
+                    route.model.as_str(),
+                    "qwen/qwen3.8-27b" | "openai/gpt-oss-20b"
+                )
+        })
+        && !raw_candidates.iter().any(|route| {
+            route.provider == LlmProviderId::Groq && route.model == "openai/gpt-oss-120b"
+        })
+    {
+        raw_candidates.push(ProviderRoute {
+            model: "openai/gpt-oss-120b".into(),
+            ..groq.clone()
+        });
+    }
+    let (candidates, selection_reason) = plan_route_order(task, modality, raw_candidates, false)?;
+    let candidate_count = candidates.len();
 
     let mut errors = Vec::new();
 
-    for route in candidates {
+    for (attempt_idx, route) in candidates.into_iter().enumerate() {
         let p_name = provider_name(route.provider);
+        if usage::is_in_cooldown(p_name) {
+            errors.push(format!(
+                "{p_name}: temporarily skipped after an earlier provider failure"
+            ));
+            continue;
+        }
         let key = load_api_key(p_name);
         if key.is_none()
             && route.provider != LlmProviderId::Ollama
@@ -155,7 +162,21 @@ where
             continue;
         }
 
+        usage::record_routing_decision(RoutingDecision {
+            task,
+            modality,
+            selected_provider: p_name.to_string(),
+            selected_model: route.model.clone(),
+            selection_reason: if attempt_idx == 0 {
+                selection_reason.clone()
+            } else {
+                format!("Trying enabled fallback {p_name} after an unavailable route")
+            },
+            fallback_used: attempt_idx > 0,
+            candidate_count,
+        });
         let started = Instant::now();
+        usage::record_request(p_name);
         let mut sanitizer = StreamSanitizer::default();
         let mut emitted_any = false;
         let mut first_token_ms: Option<u64> = None;
@@ -170,33 +191,37 @@ where
             latency_ms: None,
         });
 
-        let result = stream_provider_response(
-            client,
-            route.provider,
-            &route.model,
-            route.base_url.as_deref(),
-            key.as_deref(),
-            req,
-            |raw| {
-                let clean = sanitizer.push(raw);
-                if !clean.is_empty() {
-                    emitted_any = true;
-                    if first_token_ms.is_none() {
-                        first_token_ms = Some(started.elapsed().as_millis() as u64);
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(90),
+            stream_provider_response(
+                client,
+                route.provider,
+                &route.model,
+                route.base_url.as_deref(),
+                key.as_deref(),
+                req,
+                |raw| {
+                    let clean = sanitizer.push(raw);
+                    if !clean.is_empty() {
+                        emitted_any = true;
+                        if first_token_ms.is_none() {
+                            first_token_ms = Some(started.elapsed().as_millis() as u64);
+                        }
+                        emit(StreamDelta {
+                            request_id: request_id.to_string(),
+                            kind: "chunk",
+                            provider: Some(p_name.to_string()),
+                            model: Some(route.model.clone()),
+                            text: Some(clean),
+                            error: None,
+                            latency_ms: first_token_ms,
+                        });
                     }
-                    emit(StreamDelta {
-                        request_id: request_id.to_string(),
-                        kind: "chunk",
-                        provider: Some(p_name.to_string()),
-                        model: Some(route.model.clone()),
-                        text: Some(clean),
-                        error: None,
-                        latency_ms: first_token_ms,
-                    });
-                }
-            },
+                },
+            ),
         )
-        .await;
+        .await
+        .unwrap_or_else(|_| Err(format!("{p_name} response timed out")));
 
         match result {
             Ok(()) => {
@@ -212,6 +237,9 @@ where
                         latency_ms: first_token_ms,
                     });
                 }
+                let elapsed =
+                    first_token_ms.unwrap_or_else(|| started.elapsed().as_millis() as u64);
+                usage::record_success(p_name, elapsed);
                 emit(StreamDelta {
                     request_id: request_id.to_string(),
                     kind: "done",
@@ -219,14 +247,13 @@ where
                     model: Some(route.model.clone()),
                     text: None,
                     error: None,
-                    latency_ms: Some(
-                        first_token_ms.unwrap_or_else(|| started.elapsed().as_millis() as u64),
-                    ),
+                    latency_ms: Some(elapsed),
                 });
                 return Ok(());
             }
             Err(err) => {
                 let safe_err = redact_sensitive_tokens(&err);
+                usage::record_failure(p_name, &safe_err, usage::is_rate_limit_error(&safe_err));
                 if emitted_any {
                     emit(StreamDelta {
                         request_id: request_id.to_string(),
@@ -283,15 +310,13 @@ mod tests {
     }
 
     #[test]
-    fn select_candidate_routes_with_falls_back_to_stored_key_route() {
+    fn disabled_route_is_not_a_fallback_even_with_a_stored_key() {
         let routes = vec![
             route(LlmProviderId::Gemini, None, false),
             route(LlmProviderId::Groq, None, true),
         ];
-        // The active Groq route has no key, so the stored Gemini key is the silent backup.
         let picked = select_candidate_routes_with(&routes, |p| p == LlmProviderId::Gemini);
-        assert_eq!(picked.len(), 1);
-        assert_eq!(picked[0].provider, LlmProviderId::Gemini);
+        assert!(picked.is_empty());
     }
 
     #[test]
@@ -304,10 +329,8 @@ mod tests {
         // No route active and no key: nothing may run (before, every route was tried,
         // including the Custom placeholder https://api.example.com/v1).
         assert!(select_candidate_routes_with(&all_off, |_| false).is_empty());
-        // A stored key used as backup never pulls in the inactive Ollama or Custom routes.
         let picked = select_candidate_routes_with(&all_off, |p| p == LlmProviderId::Openai);
-        assert_eq!(picked.len(), 1);
-        assert_eq!(picked[0].provider, LlmProviderId::Openai);
+        assert!(picked.is_empty());
 
         // An active Custom route with the placeholder or an empty URL is skipped.
         let routes = vec![
@@ -344,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn readiness_error_allows_any_stored_key_even_if_another_route_enabled() {
+    fn readiness_requires_credentials_for_an_enabled_route() {
         let routes = vec![
             ProviderRoute {
                 provider: LlmProviderId::Gemini,
@@ -359,10 +382,7 @@ mod tests {
                 enabled: true,
             },
         ];
-        assert_eq!(
-            ai_routes_readiness_error_with(&routes, |p| p == LlmProviderId::Gemini),
-            None
-        );
+        assert!(ai_routes_readiness_error_with(&routes, |p| p == LlmProviderId::Gemini).is_some());
     }
 
     #[test]
@@ -392,6 +412,29 @@ mod tests {
             enabled: false,
         }];
         let picked = select_candidate_routes_with(&routes, |p| p == LlmProviderId::Gemini);
-        assert_eq!(picked.len(), 1);
+        assert!(picked.is_empty());
+    }
+
+    #[test]
+    fn plan_excludes_text_only_models_for_images() {
+        let routes = vec![
+            ProviderRoute {
+                provider: LlmProviderId::Groq,
+                model: "openai/gpt-oss-20b".to_string(),
+                base_url: None,
+                enabled: true,
+            },
+            ProviderRoute {
+                provider: LlmProviderId::Gemini,
+                model: "gemini-3.5-flash-lite".to_string(),
+                base_url: None,
+                enabled: true,
+            },
+        ];
+        use crate::ai::orchestrator::{Modality, TaskKind};
+        let (ordered, _) =
+            plan_route_order(TaskKind::Vision, Modality::Image, routes, false).unwrap();
+        assert_eq!(ordered[0].provider, LlmProviderId::Gemini);
+        assert_eq!(ordered.len(), 1);
     }
 }

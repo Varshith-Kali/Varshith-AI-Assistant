@@ -23,6 +23,8 @@
   import { version as packageVersion } from '../../package.json';
   import DropdownMenu from '../components/DropdownMenu.svelte';
   import ModelPicker from '../components/ModelPicker.svelte';
+  import PersonalKnowledge from '../components/PersonalKnowledge.svelte';
+  import type { createHudClient } from '../stores/app.svelte';
   import { clonePlain } from '../lib/clone';
   import { handleDragRegionMouseDown } from '../lib/drag';
   import { getGlobalShortcutsForOs, getOsLabels, type MacosPermissionsStatus } from '../lib/platform';
@@ -40,6 +42,8 @@
     LogEntry,
     ModelDownloadProgress,
     ProviderRoute,
+    ProviderUsageSnapshot,
+    RoutingDecision,
     RouteTestReport,
     StealthStatus,
     WhisperModelId,
@@ -64,7 +68,7 @@
     onRequestMacosPermission?: (kind: 'screen' | 'accessibility' | 'microphone') => void;
     onRefreshMacosPermissions?: () => void;
     onSave: (next: AppSettings) => void;
-    onSaveKey: (provider: string, key: string) => void;
+    onSaveKey: (provider: string, key: string) => void | Promise<void>;
     onVerifyKey?: (provider: LlmProviderId, key?: string, baseUrl?: string) => Promise<string>;
     onDownloadWhisper: (modelId: WhisperModelId) => void;
     onPauseDownload?: () => void;
@@ -81,7 +85,9 @@
     onOpenUrl?: (url: string) => void;
     /** Sends one short prompt through a route; throws with the reason on failure. */
     onTestRoute?: (route: ProviderRoute, key?: string) => Promise<RouteTestReport>;
-    onSaveProfile: (profile: CandidateProfile) => void;
+    onSaveProfile: (profile: CandidateProfile) => void | Promise<void>;
+    knowledgeClient?: Pick<ReturnType<typeof createHudClient>, 'listKnowledge' | 'saveKnowledge' | 'deleteKnowledge'>;
+    onLoadDiagnostics?: () => Promise<[ProviderUsageSnapshot[], RoutingDecision | null]>;
     onResetDefaults?: () => void;
     onRestartOnboarding?: () => void;
     onClose: () => void;
@@ -122,6 +128,8 @@
     onOpenUrl,
     onTestRoute,
     onSaveProfile,
+    knowledgeClient,
+    onLoadDiagnostics,
     onResetDefaults,
     onRestartOnboarding,
     onClose,
@@ -149,7 +157,54 @@
   }
   let profileDraft = $state<CandidateProfile>(untrack(() => clonePlain(profile)));
   let profileStatus = $state<string | null>(null);
-  let profileStatusTimer: ReturnType<typeof setTimeout> | null = null;
+  let profilePending = $state(false);
+  let profileFailed = $state(false);
+  let confirmClearProfile = $state(false);
+  let usageRows = $state<ProviderUsageSnapshot[]>([]);
+  let lastRoute = $state<RoutingDecision | null>(null);
+  let diagnosticsStatus = $state('');
+  const profileFields = [
+    ['displayName', 'Display name'],
+    ['responseStyle', 'Response style'],
+    ['responseLength', 'Response length'],
+    ['technicalBackground', 'Technical background'],
+    ['expertise', 'Skills and expertise'],
+    ['currentProjects', 'Current projects'],
+    ['workActivities', 'Common work activities'],
+    ['preferredLanguages', 'Preferred programming languages'],
+    ['tools', 'Frequently used tools'],
+    ['referenceNotes', 'Reference notes'],
+  ] as const;
+
+  async function saveProfile(next: CandidateProfile) {
+    profilePending = true;
+    profileFailed = false;
+    profileStatus = null;
+    try {
+      await onSaveProfile(next);
+      profileDraft = next;
+      confirmClearProfile = false;
+      profileStatus = 'Saved profile locally';
+    } catch (error) {
+      profileFailed = true;
+      profileStatus = String(error);
+    } finally {
+      profilePending = false;
+    }
+  }
+
+  async function loadDiagnostics() {
+    if (!onLoadDiagnostics) return;
+    diagnosticsStatus = 'Loading provider usage…';
+    try {
+      const [usage, route] = await onLoadDiagnostics();
+      usageRows = usage;
+      lastRoute = route;
+      diagnosticsStatus = usage.length ? '' : 'No requests in this app session.';
+    } catch (error) {
+      diagnosticsStatus = String(error);
+    }
+  }
   let keyInputs = $state<Record<string, string>>({});
   let keyStatus = $state<string | null>(null);
   let keyStatusError = $state(false);
@@ -199,14 +254,20 @@
     }
   });
 
-  function saveKeyInput(provider: string, label: string) {
+  async function saveKeyInput(provider: string, label: string) {
     const raw = (keyInputs[provider] ?? '').trim();
     if (!raw) {
       keyStatusError = true;
       keyStatus = `Enter a valid ${label} key before clicking Save`;
       return;
     }
-    onSaveKey(provider, raw);
+    try {
+      await onSaveKey(provider, raw);
+    } catch (error) {
+      keyStatusError = true;
+      keyStatus = `Saving ${label} failed: ${String(error)}`;
+      return;
+    }
     keyInputs[provider] = '';
     keyStatusError = false;
     keyStatus = `Saved ${label} key in ${osLabels.credStore}`;
@@ -224,11 +285,11 @@
     let verified = false;
     try {
       const okMsg = await onVerifyKey(provider, typed, baseUrl);
-      verified = true;
       if (typed) {
-        onSaveKey(provider, typed);
+        await onSaveKey(provider, typed);
         keyInputs[provider] = '';
       }
+      verified = true;
       keyStatusError = false;
       keyStatus = okMsg;
     } catch (err) {
@@ -238,11 +299,14 @@
     try {
       const routeOk = await testRoute(provider, typed);
       if (!verified && routeOk && typed) {
-        onSaveKey(provider, typed);
+        await onSaveKey(provider, typed);
         keyInputs[provider] = '';
         keyStatusError = false;
         keyStatus = `${label} chat verified and key saved`;
       }
+    } catch (error) {
+      keyStatusError = true;
+      keyStatus = `Saving ${label} failed: ${String(error)}`;
     } finally {
       verifyingProvider = null;
     }
@@ -310,7 +374,7 @@
           Preferences
         </h1>
         <span class="text-[10px] font-mono px-2 py-0.5 rounded-full bg-white/10 text-slate-300 pointer-events-none shrink-0">
-          {stealth.captureExcluded ? 'Invisible on Share' : 'Visible on Share'}
+          {stealth.captureExcluded ? 'Capture exclusion on' : 'Capture exclusion off'}
         </span>
         <button
           type="button"
@@ -611,6 +675,13 @@
                   {/if}
                 </div>
               {/if}
+              {#if route.provider === 'groq' && ['qwen/qwen3.8-27b', 'openai/gpt-oss-20b'].includes(route.model)}
+                <label class="flex items-center gap-2 text-[11px] text-slate-300">
+                  <input type="checkbox" checked={draft.groqReasoningEnabled ?? false} onchange={(event) =>
+                    commit({ ...clonePlain(draft), groqReasoningEnabled: event.currentTarget.checked })} />
+                  Use GPT-OSS 120B for complex text requests
+                </label>
+              {/if}
               {#if routeTests[route.provider]}
                 {@const test = routeTests[route.provider]}
                 <p
@@ -623,6 +694,25 @@
             </div>
           {/each}
         </div>
+        {#if onLoadDiagnostics}
+          <section class="mt-3 space-y-2 rounded-xl border border-white/10 p-3">
+            <div class="flex items-center justify-between gap-2">
+              <h2 class="font-medium">Provider activity</h2>
+              <button type="button" class="text-emerald-200" onclick={() => void loadDiagnostics()}>Refresh</button>
+            </div>
+            {#if diagnosticsStatus}<p role="status">{diagnosticsStatus}</p>{/if}
+            {#if lastRoute}
+              <p class="text-[11px]">Last attempt: {lastRoute.selectedProvider} / {lastRoute.selectedModel}{lastRoute.fallbackUsed ? ' (fallback)' : ''}</p>
+            {/if}
+            {#each usageRows as usage (usage.provider)}
+              <p class="text-[11px]">
+                {usage.provider} · {usage.requests} attempts · {usage.failures} failed · {usage.rateLimits} rate limited
+                {#if usage.lastFirstTokenMs != null} · Last first token {usage.lastFirstTokenMs} ms{/if}
+                {#if usage.cooldownRemainingSecs > 0} · Cooldown {usage.cooldownRemainingSecs} s{/if}
+              </p>
+            {/each}
+          </section>
+        {/if}
       {:else if activeTab === 'voice'}
         <div class="space-y-3 rounded-xl border border-white/10 bg-white/[0.03] p-3.5">
           <div class="space-y-1.5">
@@ -1216,20 +1306,35 @@
 
           <div class="pt-3 border-t border-white/10 space-y-2">
             <div class="flex items-center gap-1.5 font-medium">
-              <span>Your Resume & Role Context (Optional)</span>
+              <span>Personal profile</span>
               <button type="button" onclick={() => toggleInfo('profile')} class="text-slate-400 hover:text-emerald-300 cursor-pointer" title="What does this do?">
                 <Info class="w-3.5 h-3.5" />
               </button>
             </div>
             {#if openInfoKey === 'profile'}
               <p class="text-[10px] text-emerald-200/90 bg-emerald-500/10 rounded-lg px-2.5 py-1.5">
-                Saved only on your PC so AI can tailor interview/meeting replies to your background. You can also drop a .txt/.md resume file here.
+                Profile data is stored on this device. Response preferences and relevant profile details may be sent to your AI provider. Resume and role context are used for interview help. Drop a text or Markdown resume here to review it before saving.
               </p>
             {/if}
+            <div class="grid grid-cols-2 gap-2">
+              {#each profileFields as [field, label] (field)}
+                <label class="text-[11px] text-slate-300">
+                  {label}
+                  <input
+                    type="text"
+                    maxlength={field === 'displayName' ? 100 : 350}
+                    bind:value={profileDraft[field]}
+                    disabled={profilePending}
+                    class="w-full rounded-lg border border-white/10 bg-black/35 px-2.5 py-1.5 text-slate-100"
+                  />
+                </label>
+              {/each}
+            </div>
             <input
               type="text"
               aria-label="Target Role"
               bind:value={profileDraft.targetRole}
+              disabled={profilePending}
               placeholder="Target Role (e.g. Senior Systems Engineer)"
               class="w-full rounded-lg border border-white/10 bg-black/35 px-2.5 py-1.5 text-[11px] text-slate-100 outline-none focus:border-emerald-400/50"
             />
@@ -1237,36 +1342,46 @@
               rows="3"
               aria-label="Resume Summary"
               bind:value={profileDraft.resumeSummary}
-              placeholder="Paste key resume highlights / projects (stored strictly locally)..."
+              disabled={profilePending}
+              placeholder="Resume highlights or projects"
               class="w-full rounded-lg border border-white/10 bg-black/35 px-2.5 py-1.5 text-[11px] text-slate-100 outline-none focus:border-emerald-400/50 resize-none"
             ></textarea>
             <textarea
               rows="3"
               aria-label="Job Description"
               bind:value={profileDraft.jobDescription}
-              placeholder="Paste target job description / requirements (stored strictly locally)..."
+              disabled={profilePending}
+              placeholder="Target job description or requirements"
               class="w-full rounded-lg border border-white/10 bg-black/35 px-2.5 py-1.5 text-[11px] text-slate-100 outline-none focus:border-emerald-400/50 resize-none"
             ></textarea>
             <div class="flex items-center gap-3">
               <button
                 type="button"
-                onclick={() => {
-                  onSaveProfile(clonePlain(profileDraft));
-                  profileStatus = 'Saved profile locally';
-                  if (profileStatusTimer) clearTimeout(profileStatusTimer);
-                  profileStatusTimer = setTimeout(() => {
-                    profileStatus = null;
-                  }, 3000);
-                }}
+                disabled={profilePending}
+                onclick={() => void saveProfile(clonePlain(profileDraft))}
                 class="rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 px-3 py-1 text-[11px] font-medium text-emerald-200 cursor-pointer"
               >
-                Save Local Profile
+                {profilePending ? 'Saving…' : 'Save Local Profile'}
               </button>
+              {#if confirmClearProfile}
+                <button type="button" disabled={profilePending} class="text-rose-300" onclick={() =>
+                  void saveProfile({ targetRole: '', resumeSummary: '', jobDescription: '' })}>Confirm profile deletion</button>
+                <button type="button" onclick={() => (confirmClearProfile = false)}>Cancel</button>
+              {:else}
+                <button type="button" disabled={profilePending} class="text-rose-300" onclick={() => (confirmClearProfile = true)}>Clear profile</button>
+              {/if}
               {#if profileStatus}
-                <span class="text-[11px] text-emerald-300">{profileStatus}</span>
+                <span role="status" class="text-[11px] {profileFailed ? 'text-rose-300' : 'text-emerald-300'}">{profileStatus}</span>
               {/if}
             </div>
           </div>
+          {#if knowledgeClient}
+            <PersonalKnowledge
+              client={knowledgeClient}
+              enabled={draft.personalKbEnabled ?? false}
+              onToggle={(personalKbEnabled) => commit({ ...clonePlain(draft), personalKbEnabled })}
+            />
+          {/if}
         </div>
       {:else if activeTab === 'stealth'}
         <div class="space-y-3">
@@ -1275,12 +1390,12 @@
               <div class="flex items-center justify-between">
                 <div>
                   <div class="flex items-center gap-1.5 font-medium">
-                    <span>Hide from Screen Share & Recording</span>
+                    <span>Screen Capture Exclusion</span>
                     <button type="button" onclick={() => toggleInfo('hideShare')} class="text-slate-400 hover:text-emerald-300 cursor-pointer" title="What does this do?">
                       <Info class="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <div class="text-[11px] text-slate-400">Invisible on Zoom, Teams, Meet, Discord & OBS</div>
+                  <div class="text-[11px] text-slate-400">Enable before starting a share or recording</div>
                 </div>
                 <input
                   type="checkbox"
@@ -1295,7 +1410,7 @@
               </div>
               {#if openInfoKey === 'hideShare'}
                 <p class="text-[10px] text-emerald-200/90 bg-emerald-500/10 rounded-lg px-2.5 py-1.5">
-                  You see OpenCluely normally on your monitor, while anyone watching your screen share or recording sees only your desktop behind it.
+                  Capture behavior depends on the operating system and the sharing app. If a share is already running, stop and start it again after enabling exclusion. Verify the result in the shared preview.
                 </p>
               {/if}
             </div>
@@ -1773,7 +1888,7 @@
 
     <!-- Footer -->
     <div class="px-4 py-2 border-t border-white/10 bg-black/25 flex items-center justify-between text-[10px] text-slate-500 shrink-0">
-      <span>@OpenCluely V2 · 100% Local & Private</span>
+      <span>OpenCluely V2</span>
       <div class="flex items-center gap-3">
         <button
           type="button"

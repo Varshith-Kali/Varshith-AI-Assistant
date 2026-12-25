@@ -1,28 +1,17 @@
 <div align="center">
 
-<p>
-  <a href="#download">
-    <img src="https://opencluely.techycsr.dev/announce-strip.svg" width="880" alt="macOS V2 is now live (Apple Silicon &amp; Intel) - Download v2.1.0 for Windows &amp; macOS" />
-  </a>
-</p>
+# Varshith AI Assistant
 
-# OpenCluely V2
+**A local-first AI desktop copilot.**
 
-**Your invisible, zero-BS, local-first AI desktop copilot.**
-
-Rebuilt from the ground up in **Tauri v2, Rust, and Svelte 5**. It stays tiny (~6 MB), vanishes on Zoom, Google Meet, Microsoft Teams, Discord, and OBS, hears your mic + call audio offline, reads your screen in milliseconds, splits clean code into its own sidebar, types solutions smoothly into editors, and auto-updates cleanly inside the app.
+Built with **Tauri v2, Rust, and Svelte 5**. OpenCluely supports OS-level capture exclusion, offline microphone and speaker transcription, native OCR, a code sidebar, and optional typing controls. See the [Windows validation results](reports/native-windows-validation.md) for capture coverage and measured response times.
 
 <p>
-  <a href="https://github.com/TechyCSR/OpenCluely/stargazers"><img src="https://img.shields.io/github/stars/TechyCSR/OpenCluely?style=for-the-badge&color=111111&labelColor=000000" alt="GitHub Stars" /></a>
-  <a href="https://github.com/TechyCSR/OpenCluely/releases/latest"><img src="https://img.shields.io/github/v/release/TechyCSR/OpenCluely?style=for-the-badge&label=Latest&color=111111&labelColor=000000" alt="Latest release" /></a>
-  <a href="https://github.com/TechyCSR/OpenCluely/releases"><img src="https://img.shields.io/github/downloads/TechyCSR/OpenCluely/total?style=for-the-badge&color=111111&labelColor=000000" alt="Total Downloads" /></a>
-  <a href="https://github.com/TechyCSR/OpenCluely/network/members"><img src="https://img.shields.io/github/forks/TechyCSR/OpenCluely?style=for-the-badge&color=111111&labelColor=000000" alt="Forks" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-111111?style=for-the-badge&labelColor=000000" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64%20%7C%20macOS%2013%2B-111111?style=for-the-badge&labelColor=000000" alt="Platform Windows x64 and macOS 13+" />
 </p>
 
-<a href="https://opencluely.techycsr.dev"><b>Website</b></a> &nbsp;|&nbsp;
-<a href="#download"><b>Download</b></a> &nbsp;|&nbsp;
+<a href="#download"><b>Windows download</b></a> &nbsp;|&nbsp;
+<a href="#personalize-your-profile"><b>Profile setup</b></a> &nbsp;|&nbsp;
 <a href="#whats-new-in-v2"><b>What's New in V2</b></a> &nbsp;|&nbsp;
 <a href="#keyboard-shortcuts"><b>Shortcuts</b></a> &nbsp;|&nbsp;
 <a href="#build-from-source"><b>Build From Source</b></a> &nbsp;|&nbsp;
@@ -41,9 +30,9 @@ https://github.com/user-attachments/assets/896a7140-1e85-405d-bfbe-e05c9f3a816b
 
 ## What It Is
 
-**OpenCluely V2** is a free, private, open-source AI desktop sidekick for coding interviews, live debugging, meetings, and everyday dev work. It floats quietly over your apps while staying invisible on Zoom, Google Meet, Microsoft Teams, Discord, and OBS.
+This general-purpose edition of [OpenCluely V2](https://github.com/TechyCSR/OpenCluely) is an open-source desktop assistant for interview practice, live debugging, meetings, and everyday development. New installations start with an empty profile.
 
-No logins, no subscriptions, no background tracking. Your API keys stay encrypted inside **Windows Credential Manager** or **macOS Keychain**, chats stay on your own drive until you wipe them, and prompts go straight from your PC or Mac to whichever AI provider you pick (or stay 100% offline with Ollama + Whisper).
+The app stores your API keys in **Windows Credential Manager** or **macOS Keychain** and saves chats on your device. Requests to a cloud provider can include prompts, enabled context, and any screen or audio content sent through that provider's features. Provider accounts, quotas, and charges depend on the service. Use Ollama and local Whisper for local inference and transcription.
 
 ---
 
@@ -53,65 +42,49 @@ Compared to the [v1 Electron edition (`v1` branch)](https://github.com/TechyCSR/
 
 | Area | OpenCluely v1 ([`v1`](https://github.com/TechyCSR/OpenCluely/tree/v1)) | **OpenCluely V2** |
 | :--- | :--- | :--- |
-| **Desktop Runtime** | Heavy Electron + Chromium bundle | **Tauri v2 + Rust + Svelte 5** (~6 MB installer) |
+| **Desktop Runtime** | Heavy Electron + Chromium bundle | **Tauri v2 + Rust + Svelte 5** |
 | **Screen-Share Stealth** | Basic content protection | **Capture Hiding (`WDA_EXCLUDEFROMCAPTURE` / `NSWindowSharingNone`) + Non-Focus Mode** |
 | **Audio & Voice** | Python Whisper CLI / Azure | **Dual Capture (WASAPI / CoreAudio + ScreenCaptureKit) + Silero VAD v5 + `whisper.cpp`** |
 | **Screen Reading** | Full JPEG upload only | **Cursor-Monitor Snap + Region Snip + Native OCR (Windows OCR / Apple Vision) + Vision Fallback** |
 | **AI Providers (BYOK)** | Gemini primary | **7 Providers With Auto Failover** (Gemini, Groq, OpenRouter, OpenAI, Claude, Ollama, Custom) |
 | **Code Workflow** | Inline Markdown blocks | **Dedicated Code Sidebar (Comment-Free) + Auto-Type (`Play` / `Pause` / `End`) + Tap-to-Type** |
-| **Chat & Updates** | In-memory single view, manual updates | **Saved Multi-Chat Sessions (`chats.json`) + Signed In-App Auto-Updater (`v2.0.4+`)** |
+| **Chat & Updates** | In-memory single view, manual updates | **Saved multi-chat sessions and release downloads** |
 | **Setup & Runtime** | Required Node/Python setup | **Self-contained C++ runtime, silent WebView2 check, bundled Inter font** |
 
 ---
 
 ## Core Highlights
 
-- **Invisible on Screen Share & Focus-Safe:** Hides from Zoom, Teams, Meet, Discord, and OBS. Buttons never steal keyboard focus so standard browsers don't fire random *"tab switched"* alerts. Even if you hide the overlay (`Ctrl+Shift+V`) and relaunch the app shortcut, single-instance relaunch brings your HUD right back cleanly.
+- **Capture Exclusion & Non-Activating Mode:** OpenCluely requests OS capture exclusion for its windows and offers a mode that keeps overlay clicks from taking focus. Capture exclusion depends on the share source and capture software. Enable it before sharing and check the share preview. If you turn it on during a share, stop and restart the share because the receiver can retain an earlier frame. Use `Ctrl+Shift+V` to hide or restore the HUD.
 - **Offline Dual Audio + Smart Captions:** Listens to your mic and speaker loopback together (WASAPI on Windows, CoreAudio + ScreenCaptureKit on macOS). Local Whisper models (`Base`, `Small`, `Large v3 Turbo`) run on CPU with Pause/Resume/Cancel downloads and $0 voice bills, plus automatic trailing-sentence drain when you stop (`Alt+R` / `Ctrl+Option+R`).
 - **Gemini Live Real-Time Voice (Optional):** Pick **Gemini Live (Real-Time)** in **Settings -> Audio & Whisper** to stream audio to Google's `gemini-3.5-transcribe-live` model with your existing Gemini key. Captions update while people speak, your mic and the speaker audio each get their own session (so labels stay correct), short pauses join into one question, and sessions renew before Google's 10-minute limit.
 - **Cursor-Monitor Snap, Region Snip & Live Watch:** Hit `Ctrl+Shift+S` to snap the monitor under your cursor (or `Ctrl+Shift+A` to drag a region). Native OCR (Windows OCR / Apple Vision) reads text in milliseconds before falling back to vision for diagrams. Need hands-free tracking? Toggle **Live Watch** for automatic interval checks.
 - **Clean Code Sidebar, Auto-Type & Tap-to-Type:** Moves code blocks into a right-hand sidebar stripped of comments. Use humanized **Auto-Type** (with live countdown + `Play`, `Pause`, `End`/`Esc`), or flip on **Tap-to-Type** *(Experimental)* to type one character of the solution per key tap at your own pace. Administrator windows blocked by UIPI fall back to auto-clipboard + `Ctrl+V`.
 - **Saved Multi-Chat Sessions (`< >`):** Every Snap, Snip, Voice turn, Dropped File, and follow-up lands in your active chat. Hop between chats with `< >`, start `+ New Chat`, or wipe an active session anytime.
 - **Drag-and-Drop Solving & Profile Context:** Drop screenshots (`.png`, `.jpg`, `.webp`) or code/text files straight onto the pill or Answer Box, or drop a `.txt`/`.md` resume in Preferences to tailor behavioral answers.
-- **Signed In-App Auto-Updater (`v2.0.4+`):** Checks quietly after startup and keeps a **Check Updates** button right in the Settings header and **Preferences -> About**. When a new version drops, a subtle `i` icon lights up on the pill and an **Install** button shows in Settings (verified with Minisign + rollout control at `server.opencluely.techycsr.dev`, with cancellable downloads and zero settings/key loss across updates).
 - **Guide, Logs & Honest UI:** Filterable live logs (`ALL`, `ERROR`, `WARN`, `INFO`) in **Preferences -> Guide & Logs**, plain-English `(i)` tooltips across settings, one-click **Reset Defaults**, and live repo stats in **About**.
 
 ---
 
 ## Download
 
-### Windows (10 / 11 x64)
+**[Download for Windows 10 or 11 (x64)](https://github.com/Varshith-Kali/Varshith-AI-Assistant/releases/latest/download/OpenCluely-Windows-x64-Setup.exe)**
 
-```powershell
-powershell -NoProfile -Command "irm https://opencluely.techycsr.dev/install-win.ps1 | iex"
-```
+Run the installer, then open **OpenCluely** from the Windows Start menu. The installer is unsigned. Download future versions from this repository.
 
-Or download the [Setup `.exe`](https://github.com/TechyCSR/OpenCluely/releases/latest).
+## Personalize your profile
 
-### macOS (13+ Apple Silicon & Intel)
+1. In **Preferences → AI Models**, add your provider key and use **Test** to check the connection.
+2. Open **Preferences → Skills & Profile**. Paste your resume text or drop a `.txt` or `.md` resume onto the profile panel. Review the text and save it. For a PDF resume, copy the text into the resume field.
+3. Enter your target role, job description, and response preferences. In **Personal knowledge**, add or import project notes or other reference material. Enable retrieval if you want the assistant to use it.
 
-```bash
-curl -fsSL https://opencluely.techycsr.dev/install-mac.sh | bash
-```
-
-Or download the `.dmg` for [Apple Silicon / Intel](https://github.com/TechyCSR/OpenCluely/releases/latest).
-
-*(Linux builds remain on the [`v1` branch](https://github.com/TechyCSR/OpenCluely/tree/v1).)*
-
-<details>
-<summary>First-launch prompts & permissions (only if needed)</summary>
-
-- **Windows SmartScreen:** Click **More info -> Run anyway**.
-- **macOS manual `.dmg`:** Drag `OpenCluely.app` to **Applications**; if blocked on first open, run `xattr -cr /Applications/OpenCluely.app` (handled automatically by the 1-line script).
-- **macOS permissions:** Allow **Screen & System Audio Recording** and **Microphone** in Onboarding (plus **Accessibility** for Auto-Type).
-
-</details>
+Profile and knowledge data are stored on your device. Relevant excerpts can be sent to your selected cloud provider when used to answer a question.
 
 ---
 
 ## Quick Flow
 
-1. **Setup Wizard:** First launch opens the Onboarding walkthrough: check screen-share invisibility, drop in an AI key (**Google Gemini**, **Groq**, **OpenRouter**, **OpenAI**, **Claude**, or local **Ollama**) and hit **Test**, then pick your default offline Whisper model.
+1. **Setup Wizard:** Review capture exclusion, configure and test your AI route, and choose your offline Whisper model.
 2. **Snap (`Ctrl+Shift+S`) or Snip (`Ctrl+Shift+A`):** Captures your problem and opens the Answer Box with streaming explanations on the left and clean code in the **Code Sidebar** on the right.
 3. **Live Voice (`Alt+R`):** Captures mic + speaker audio with live captions so you can solve spoken questions straight in the active chat.
 4. **Stay in Context (`< >`):** Follow-ups, voice turns, files, and screenshots stay grouped per chat session.
@@ -147,8 +120,8 @@ Or download the `.dmg` for [Apple Silicon / Intel](https://github.com/TechyCSR/O
 ### Run Checks & Dev Mode
 
 ```powershell
-git clone https://github.com/TechyCSR/OpenCluely.git
-cd OpenCluely
+git clone https://github.com/Varshith-Kali/Varshith-AI-Assistant.git
+cd Varshith-AI-Assistant
 npm ci
 
 # Frontend typechecks & Vitest suite
@@ -169,13 +142,11 @@ npm run tauri dev
 
 ### Build Local Windows NSIS Setup `.exe`
 
-Because release artifacts enable updater signing (`createUpdaterArtifacts: true`), pass an inline config override when building unsigned installers locally without `TAURI_SIGNING_PRIVATE_KEY`:
+Run the Windows installer build.
 
 ```powershell
-npx tauri build --bundles nsis -c '{"bundle":{"createUpdaterArtifacts":false}}'
+.\scripts\build.ps1
 ```
-
-*(For portable CPU compatibility matching release CI, also set `$env:GGML_NATIVE="OFF"; $env:GGML_AVX512="OFF"` before building.)*
 
 Output installer lands at:
 `src-tauri/target/release/bundle/nsis/OpenCluely_<version>_x64-setup.exe`
@@ -202,8 +173,8 @@ eval "$(/opt/homebrew/bin/brew shellenv)"
 #### Compile, Test & Run in Dev Mode
 
 ```zsh
-git clone https://github.com/TechyCSR/OpenCluely.git
-cd OpenCluely
+git clone https://github.com/Varshith-Kali/Varshith-AI-Assistant.git
+cd Varshith-AI-Assistant
 eval "$(/opt/homebrew/bin/brew shellenv)" 2>/dev/null || true
 export LIBCLANG_PATH="$(brew --prefix llvm)/lib"
 

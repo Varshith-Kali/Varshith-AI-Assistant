@@ -1,6 +1,4 @@
-use crate::platform::traits::{
-    CapturedFrame, OcrEngine as OcrEngineTrait, OcrOutput, swap_rb_channels_in_place,
-};
+use crate::platform::traits::{CapturedFrame, OcrEngine as OcrEngineTrait, OcrOutput};
 use std::time::Instant;
 use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
@@ -23,9 +21,11 @@ impl OcrEngineTrait for WindowsOcrEngine {
         // Initialize COM MTA on worker thread if not already initialized.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
 
-        // Convert RGBA input to BGRA8 expected by WinRT SoftwareBitmap.
-        let mut bgra = frame.rgba.clone();
-        swap_rb_channels_in_place(&mut bgra);
+        // Single-pass RGBA -> BGRA8 conversion avoids an extra clone + in-place swap pass.
+        let mut bgra = Vec::with_capacity(frame.rgba.len());
+        for px in frame.rgba.as_chunks::<4>().0 {
+            bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+        }
 
         let ibuffer = CryptographicBuffer::CreateFromByteArray(&bgra)
             .map_err(|e| format!("CryptographicBuffer failed: {e}"))?;

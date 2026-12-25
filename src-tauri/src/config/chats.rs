@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
 const MAX_HISTORY_MESSAGES: usize = 30;
+const MAX_HISTORY_CHARS: usize = 16_000;
+const MAX_HISTORY_MESSAGE_CHARS: usize = 4_000;
 const MAX_TITLE_CHARS: usize = 42;
 /// Longest user text kept for history replay. A screen OCR or a problem statement fits; a big
 /// dropped file keeps only its start, so follow-up requests stay small.
@@ -56,6 +58,8 @@ pub struct ChatSession {
 pub struct ChatStore {
     pub sessions: Vec<ChatSession>,
     pub active_session_id: String,
+    #[serde(skip)]
+    storage_error: Option<String>,
 }
 
 impl Default for ChatStore {
@@ -65,6 +69,7 @@ impl Default for ChatStore {
         Self {
             sessions: vec![initial],
             active_session_id: id,
+            storage_error: None,
         }
     }
 }
@@ -119,38 +124,47 @@ impl ChatStore {
         Ok(())
     }
 
-    pub fn upsert_entry_init(&mut self, session_id: &str, entry: StoredAnswerEntry) {
-        let target_id = if self.sessions.iter().any(|s| s.id == session_id) {
-            session_id.to_string()
-        } else {
-            self.ensure_valid();
-            self.active_session_id.clone()
-        };
-
-        if let Some(session) = self.sessions.iter_mut().find(|s| s.id == target_id) {
-            session.updated_at = now_ms();
-            let prompt_trimmed = entry.prompt.trim();
-            let is_loading_placeholder = prompt_trimmed.starts_with("Capturing ")
-                || prompt_trimmed.starts_with("Reading dropped file");
-            let has_default_title = session.title.starts_with("Chat ") || session.title == "Chat";
-            if !prompt_trimmed.is_empty()
-                && !is_loading_placeholder
-                && (session.entries.is_empty() || has_default_title)
-            {
-                session.title = derive_title(&entry.prompt, &session.title);
-            }
-            if let Some(existing) = session.entries.iter_mut().find(|e| e.id == entry.id) {
-                existing.prompt = entry.prompt;
-                existing.model_prompt = entry.model_prompt;
-                existing.source = entry.source;
-                existing.skill_id = entry.skill_id;
-                existing.ocr_elapsed_ms = entry.ocr_elapsed_ms.or(existing.ocr_elapsed_ms);
-                existing.streaming = true;
-                existing.error = None;
-            } else {
-                session.entries.push(entry);
-            }
+    pub fn upsert_entry_init(
+        &mut self,
+        session_id: &str,
+        entry: StoredAnswerEntry,
+    ) -> Result<(), String> {
+        let session = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+            .ok_or("The conversation for this request was deleted")?;
+        if session.entries.iter().any(|existing| {
+            existing.id == entry.id
+                && (!existing.streaming
+                    || !existing.model_prompt.is_empty()
+                    || entry.model_prompt.is_empty())
+        }) {
+            return Err("This request ID has already been used".into());
         }
+        session.updated_at = now_ms();
+        let prompt_trimmed = entry.prompt.trim();
+        let is_loading_placeholder = prompt_trimmed.starts_with("Capturing ")
+            || prompt_trimmed.starts_with("Reading dropped file");
+        let has_default_title = session.title.starts_with("Chat ") || session.title == "Chat";
+        if !prompt_trimmed.is_empty()
+            && !is_loading_placeholder
+            && (session.entries.is_empty() || has_default_title)
+        {
+            session.title = derive_title(&entry.prompt, &session.title);
+        }
+        if let Some(existing) = session.entries.iter_mut().find(|e| e.id == entry.id) {
+            existing.prompt = entry.prompt;
+            existing.model_prompt = entry.model_prompt;
+            existing.source = entry.source;
+            existing.skill_id = entry.skill_id;
+            existing.ocr_elapsed_ms = entry.ocr_elapsed_ms.or(existing.ocr_elapsed_ms);
+            existing.streaming = true;
+            existing.error = None;
+        } else {
+            session.entries.push(entry);
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -191,7 +205,8 @@ impl ChatStore {
             return Vec::new();
         };
         let mut msgs = Vec::new();
-        for entry in &session.entries {
+        let mut remaining = MAX_HISTORY_CHARS;
+        for entry in session.entries.iter().rev() {
             // Old entries have no model_prompt; their preview is the best text left.
             let user_text = if entry.model_prompt.trim().is_empty() {
                 entry.prompt.trim()
@@ -203,19 +218,27 @@ impl ChatStore {
             if entry.error.is_some() || entry.content.trim().is_empty() || user_text.is_empty() {
                 continue;
             }
-            msgs.push(ChatMessage {
-                role: "user".to_string(),
-                text: user_text.to_string(),
-            });
+            let user: String = user_text.chars().take(MAX_HISTORY_MESSAGE_CHARS).collect();
+            let assistant: String = entry
+                .content
+                .chars()
+                .take(MAX_HISTORY_MESSAGE_CHARS)
+                .collect();
+            let size = user.chars().count() + assistant.chars().count();
+            if size > remaining || msgs.len() >= MAX_HISTORY_MESSAGES {
+                break;
+            }
+            remaining -= size;
             msgs.push(ChatMessage {
                 role: "assistant".to_string(),
-                text: entry.content.clone(),
+                text: assistant,
+            });
+            msgs.push(ChatMessage {
+                role: "user".to_string(),
+                text: user,
             });
         }
-        if msgs.len() > MAX_HISTORY_MESSAGES {
-            let excess = msgs.len() - MAX_HISTORY_MESSAGES;
-            msgs.drain(..excess);
-        }
+        msgs.reverse();
         msgs
     }
 
@@ -271,13 +294,18 @@ pub fn replay_prompt_text(prompt: &str, had_image: bool) -> String {
 
 fn new_blank_session(index: usize, ts: u64) -> ChatSession {
     ChatSession {
-        id: format!("chat-{ts}-{index}"),
+        id: format!(
+            "chat-{ts}-{index}-{}",
+            NEXT_CHAT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ),
         title: format!("Chat {index}"),
         created_at: ts,
         updated_at: ts,
         entries: Vec::new(),
     }
 }
+
+static NEXT_CHAT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn derive_title(prompt: &str, fallback: &str) -> String {
     let clean: String = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -315,13 +343,20 @@ pub fn chats_file_path(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 pub fn load_chats(app: &AppHandle) -> ChatStore {
-    let Ok(path) = chats_file_path(app) else {
-        return ChatStore::default();
-    };
-    let Ok(raw) = fs::read_to_string(path) else {
-        return ChatStore::default();
-    };
-    let mut store: ChatStore = serde_json::from_str(&raw).unwrap_or_default();
+    let loaded = chats_file_path(app).and_then(|path| match fs::read_to_string(path) {
+        Ok(raw) => serde_json::from_str(&raw).map_err(|error| error.to_string()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(ChatStore::default()),
+        Err(error) => Err(error.to_string()),
+    });
+    let mut store = loaded.unwrap_or_else(|error| {
+        tracing::warn!(%error, "existing chat history could not be loaded");
+        ChatStore {
+            storage_error: Some(
+                "Chat history could not be read. Its existing file was preserved".into(),
+            ),
+            ..ChatStore::default()
+        }
+    });
     for session in &mut store.sessions {
         for entry in &mut session.entries {
             entry.streaming = false;
@@ -332,10 +367,11 @@ pub fn load_chats(app: &AppHandle) -> ChatStore {
 }
 
 pub fn save_chats(app: &AppHandle, store: &ChatStore) -> Result<(), String> {
+    if let Some(error) = &store.storage_error {
+        return Err(error.clone());
+    }
     let path = chats_file_path(app)?;
-    let serialized = serde_json::to_string_pretty(store)
-        .map_err(|e| format!("failed serializing chats: {e}"))?;
-    fs::write(path, serialized).map_err(|e| format!("failed saving chats: {e}"))
+    super::save_json(&path, store)
 }
 
 #[cfg(test)]
@@ -347,24 +383,26 @@ mod tests {
         let mut store = ChatStore::default();
         let first_id = store.active_session_id.clone();
 
-        store.upsert_entry_init(
-            &first_id,
-            StoredAnswerEntry {
-                id: "req-1".into(),
-                prompt: "Two Sum in C++".into(),
-                model_prompt: String::new(),
-                source: "screen".into(),
-                skill_id: "dsa".into(),
-                provider: Some("gemini".into()),
-                model: Some("gemini-2.5-flash".into()),
-                latency_ms: Some(410),
-                ocr_elapsed_ms: None,
-                content: "Use a hash map.".into(),
-                streaming: false,
-                error: None,
-                created_at: 10,
-            },
-        );
+        store
+            .upsert_entry_init(
+                &first_id,
+                StoredAnswerEntry {
+                    id: "req-1".into(),
+                    prompt: "Two Sum in C++".into(),
+                    model_prompt: String::new(),
+                    source: "screen".into(),
+                    skill_id: "dsa".into(),
+                    provider: Some("gemini".into()),
+                    model: Some("gemini-2.5-flash".into()),
+                    latency_ms: Some(410),
+                    ocr_elapsed_ms: None,
+                    content: "Use a hash map.".into(),
+                    streaming: false,
+                    error: None,
+                    created_at: 10,
+                },
+            )
+            .unwrap();
         assert_eq!(store.sessions[0].title, "Two Sum in C++");
 
         let second_id = store.create_session().id.clone();
@@ -372,43 +410,47 @@ mod tests {
         assert_eq!(store.active_session_id, second_id);
         assert!(store.active_history_messages().is_empty());
 
-        store.upsert_entry_init(
-            &second_id,
-            StoredAnswerEntry {
-                id: "req-2".into(),
-                prompt: "Capturing screen and analyzing...".into(),
-                model_prompt: String::new(),
-                source: "snip".into(),
-                skill_id: "general".into(),
-                provider: None,
-                model: None,
-                latency_ms: None,
-                ocr_elapsed_ms: None,
-                content: String::new(),
-                streaming: true,
-                error: None,
-                created_at: 20,
-            },
-        );
+        store
+            .upsert_entry_init(
+                &second_id,
+                StoredAnswerEntry {
+                    id: "req-2".into(),
+                    prompt: "Capturing screen and analyzing...".into(),
+                    model_prompt: String::new(),
+                    source: "snip".into(),
+                    skill_id: "general".into(),
+                    provider: None,
+                    model: None,
+                    latency_ms: None,
+                    ocr_elapsed_ms: None,
+                    content: String::new(),
+                    streaming: true,
+                    error: None,
+                    created_at: 20,
+                },
+            )
+            .unwrap();
         assert_eq!(store.sessions[1].title, "Chat 2");
-        store.upsert_entry_init(
-            &second_id,
-            StoredAnswerEntry {
-                id: "req-2".into(),
-                prompt: "Explain React hydration".into(),
-                model_prompt: String::new(),
-                source: "snip".into(),
-                skill_id: "general".into(),
-                provider: None,
-                model: None,
-                latency_ms: None,
-                ocr_elapsed_ms: None,
-                content: String::new(),
-                streaming: true,
-                error: None,
-                created_at: 20,
-            },
-        );
+        store
+            .upsert_entry_init(
+                &second_id,
+                StoredAnswerEntry {
+                    id: "req-2".into(),
+                    prompt: "Explain React hydration".into(),
+                    model_prompt: "Explain React hydration".into(),
+                    source: "snip".into(),
+                    skill_id: "general".into(),
+                    provider: None,
+                    model: None,
+                    latency_ms: None,
+                    ocr_elapsed_ms: None,
+                    content: String::new(),
+                    streaming: true,
+                    error: None,
+                    created_at: 20,
+                },
+            )
+            .unwrap();
         assert_eq!(store.sessions[1].title, "Explain React hydration");
         store.finalize_entry(
             &second_id,
@@ -429,6 +471,9 @@ mod tests {
         // Deleting Chat 2 removes only Chat 2; deleting Chat 1 leaves a clean fresh chat.
         store.delete_session(&second_id).unwrap();
         assert_eq!(store.sessions.len(), 1);
+        let late = answered("late", "Private screen", "Private screen", "");
+        assert!(store.upsert_entry_init(&second_id, late).is_err());
+        assert_eq!(store.sessions[0].entries.len(), 1);
         store.delete_session(&first_id).unwrap();
         assert_eq!(store.sessions.len(), 1);
         assert!(store.sessions[0].entries.is_empty());
@@ -458,17 +503,23 @@ mod tests {
         let id = store.active_session_id.clone();
         let full_ocr = "Analyze this extracted captured screen content: Given an array of integers nums and an integer target, return indices of the two numbers that add up to target.";
         // OCR fast path: the deck shows a preview, follow-ups replay the full prompt.
-        store.upsert_entry_init(
-            &id,
-            answered("a", "Given an array", full_ocr, "Use a hash map."),
-        );
+        store
+            .upsert_entry_init(
+                &id,
+                answered("a", "Given an array", full_ocr, "Use a hash map."),
+            )
+            .unwrap();
         // Image path with no OCR text: an empty preview must not become an empty message.
-        store.upsert_entry_init(&id, answered("b", "", "", "It is a binary tree."));
+        store
+            .upsert_entry_init(&id, answered("b", "", "", "It is a binary tree."))
+            .unwrap();
         // An old entry from before model_prompt existed still replays its preview.
-        store.upsert_entry_init(
-            &id,
-            answered("c", "Explain BFS", "", "BFS visits by level."),
-        );
+        store
+            .upsert_entry_init(
+                &id,
+                answered("c", "Explain BFS", "", "BFS visits by level."),
+            )
+            .unwrap();
 
         let history = store.active_history_messages();
         let texts: Vec<&str> = history.iter().map(|m| m.text.as_str()).collect();

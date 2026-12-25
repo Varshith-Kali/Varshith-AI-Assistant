@@ -15,6 +15,7 @@
     "windows": [
       {
         "label": "pill",
+        "create": false,
         "title": "Terminal",
         "url": "index.html",
         "width": 560,
@@ -22,14 +23,15 @@
         "resizable": false,
         "decorations": false,
         "transparent": true,
-        "alwaysOnTop": true,
+        "alwaysOnTop": false,
         "skipTaskbar": true,
         "shadow": false,
         "focus": false,
-        "visible": true
+        "visible": false
       },
       {
         "label": "answer",
+        "create": false,
         "title": "Output",
         "url": "index.html#answer",
         "width": 760,
@@ -47,6 +49,7 @@
       },
       {
         "label": "snipper",
+        "create": false,
         "title": "Capture",
         "url": "index.html#snipper",
         "width": 800,
@@ -62,6 +65,7 @@
       },
       {
         "label": "settings",
+        "create": false,
         "title": "Preferences",
         "url": "index.html#settings",
         "width": 720,
@@ -78,6 +82,7 @@
       },
       {
         "label": "onboarding",
+        "create": false,
         "title": "Setup",
         "url": "index.html#onboarding",
         "width": 620,
@@ -100,7 +105,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "createUpdaterArtifacts": true,
+    "createUpdaterArtifacts": false,
     "publisher": "TechyCSR",
     "copyright": "MIT License - TechyCSR",
     "icon": [
@@ -127,10 +132,7 @@
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENCNkRGQjgxRDNGQ0M3QTQKUldTa3gvelRnZnR0eXhyQ0hmYlpvMUVYYmZiS3J2ZXB5Tjk5WHEvYVhtZFcxTWNvczN4STBycy8K",
-      "endpoints": [
-        "https://server.opencluely.techycsr.dev/api/updater/{{target}}/{{arch}}/{{current_version}}",
-        "https://github.com/TechyCSR/OpenCluely/releases/latest/download/latest.json"
-      ]
+      "endpoints": []
     }
   }
 }

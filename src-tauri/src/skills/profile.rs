@@ -9,24 +9,81 @@ pub struct CandidateProfile {
     pub resume_summary: String,
     pub target_role: String,
     pub job_description: String,
+    pub display_name: String,
+    pub response_style: String,
+    pub response_length: String,
+    pub technical_background: String,
+    pub expertise: String,
+    pub current_projects: String,
+    pub work_activities: String,
+    pub preferred_languages: String,
+    pub tools: String,
+    pub reference_notes: String,
 }
 
 impl CandidateProfile {
-    pub fn to_prompt_context(&self) -> String {
+    pub fn response_preferences(&self) -> String {
+        [
+            ("Style", &self.response_style),
+            ("Length", &self.response_length),
+        ]
+        .into_iter()
+        .filter(|(_, value)| !value.trim().is_empty())
+        .map(|(label, value)| {
+            format!(
+                "{label}: {}",
+                value.trim().chars().take(180).collect::<String>()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+    }
+
+    pub fn to_prompt_context(&self, query: &str, interview: bool) -> String {
+        use super::knowledge::tokenize;
+        let query_tokens: std::collections::HashSet<_> = tokenize(query).into_iter().collect();
         let mut parts = Vec::new();
-        if !self.target_role.trim().is_empty() {
-            parts.push(format!("Target Role: {}", self.target_role.trim()));
+        if interview {
+            for (label, value) in [
+                ("Target role", &self.target_role),
+                ("Resume highlights", &self.resume_summary),
+                ("Job description", &self.job_description),
+            ] {
+                if !value.trim().is_empty() {
+                    parts.push(format!(
+                        "{label}: {}",
+                        value.trim().chars().take(700).collect::<String>()
+                    ));
+                }
+            }
         }
-        if !self.resume_summary.trim().is_empty() {
-            parts.push(format!(
-                "Resume Highlights:\n{}",
-                self.resume_summary.trim()
-            ));
+        for (label, value) in [
+            ("Display name", &self.display_name),
+            ("Technical background", &self.technical_background),
+            ("Expertise", &self.expertise),
+            ("Current projects", &self.current_projects),
+            ("Work activities", &self.work_activities),
+            ("Preferred languages", &self.preferred_languages),
+            ("Tools", &self.tools),
+            ("References", &self.reference_notes),
+        ] {
+            let relevant = value
+                .lines()
+                .filter(|line| {
+                    tokenize(line)
+                        .iter()
+                        .any(|token| query_tokens.contains(token))
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            if !relevant.trim().is_empty() {
+                parts.push(format!(
+                    "{label}: {}",
+                    relevant.chars().take(350).collect::<String>()
+                ));
+            }
         }
-        if !self.job_description.trim().is_empty() {
-            parts.push(format!("Job Description:\n{}", self.job_description.trim()));
-        }
-        parts.join("\n\n")
+        parts.join("\n\n").chars().take(2_400).collect()
     }
 }
 
@@ -51,8 +108,7 @@ pub fn load_profile(app: &AppHandle) -> CandidateProfile {
 
 pub fn save_profile(app: &AppHandle, profile: &CandidateProfile) -> Result<(), String> {
     let path = profile_path(app)?;
-    let raw = serde_json::to_string_pretty(profile).map_err(|e| e.to_string())?;
-    fs::write(path, raw).map_err(|e| format!("failed saving profile: {e}"))
+    crate::config::save_json(&path, profile)
 }
 
 #[cfg(test)]
@@ -66,5 +122,29 @@ mod tests {
         assert_eq!(parsed.target_role, "Staff Engineer");
         assert_eq!(parsed.resume_summary, "Rust and Go");
         assert_eq!(parsed.job_description, "");
+    }
+
+    #[test]
+    fn general_questions_exclude_interview_fields_and_unrelated_references() {
+        let profile = CandidateProfile {
+            resume_summary: "Private resume details".into(),
+            current_projects: "Rust queue tooling\nUnrelated bookkeeping".into(),
+            response_style: "Professional with examples".into(),
+            ..Default::default()
+        };
+        let context = profile.to_prompt_context("Explain this Rust queue", false);
+        assert!(context.contains("Rust queue tooling"));
+        assert!(!context.contains("bookkeeping"));
+        assert!(!context.contains("Private resume"));
+        assert!(
+            profile
+                .to_prompt_context("interview", true)
+                .contains("Private resume")
+        );
+        assert!(
+            profile
+                .response_preferences()
+                .contains("Professional with examples")
+        );
     }
 }

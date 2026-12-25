@@ -136,7 +136,7 @@ fn array<'a>(json: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
     json[key].as_array().into_iter().flatten()
 }
 
-fn is_chat_model(id: &str) -> bool {
+pub(crate) fn is_chat_model(id: &str) -> bool {
     let lower = id.to_ascii_lowercase();
     !NOT_CHAT_MODEL_PARTS.iter().any(|part| lower.contains(part))
 }

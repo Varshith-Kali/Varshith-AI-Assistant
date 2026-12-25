@@ -97,26 +97,13 @@ export function checkVoiceReadiness(
   }
 }
 
-const AI_KEY_PROVIDERS: LlmProviderId[] = [
-  'gemini',
-  'groq',
-  'openrouter',
-  'openai',
-  'anthropic',
-];
-
-/** Checks whether ANY AI provider key is configured or Ollama/custom endpoint is active. */
+/** Checks whether an enabled route has the configuration it requires. */
 export function checkAiReadiness(
   settings: AppSettings,
   apiKeysConfigured: Record<string, boolean>
 ): FeatureReadiness {
-  if (AI_KEY_PROVIDERS.some((p) => Boolean(apiKeysConfigured[p]))) {
-    return READY_STATUS;
-  }
-
   const enabled = settings.routes.filter((r) => r.enabled);
-  const candidates = enabled.length > 0 ? enabled : settings.routes;
-  if (candidates.length === 0) {
+  if (enabled.length === 0) {
     return {
       ready: false,
       shortReason: 'No AI provider enabled',
@@ -125,18 +112,23 @@ export function checkAiReadiness(
     };
   }
 
-  const hasLocalRoute = enabled.some((route) => {
+  const hasUsableRoute = enabled.some((route) => {
     if (route.provider === 'ollama') return true;
     if (route.provider === 'custom') {
       const base = route.baseUrl?.trim() ?? '';
-      return base.length > 0 && base !== 'https://api.example.com/v1';
+      const url = URL.parse(base);
+      return Boolean(
+        base !== 'https://api.example.com/v1' && url &&
+        ['http:', 'https:'].includes(url.protocol) &&
+        !url.username && !url.password && !url.search && !url.hash
+      );
     }
-    return false;
+    return Boolean(apiKeysConfigured[route.provider]);
   });
 
-  if (hasLocalRoute) return READY_STATUS;
+  if (hasUsableRoute) return READY_STATUS;
 
-  const primary = PROVIDER_LABELS[candidates[0].provider] ?? candidates[0].provider;
+  const primary = PROVIDER_LABELS[enabled[0].provider] ?? enabled[0].provider;
   return {
     ready: false,
     shortReason: `${primary} API key not set`,

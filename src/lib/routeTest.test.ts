@@ -60,9 +60,9 @@ describe('Test button in AI Models', () => {
     expect(ui.onVerifyKey).toHaveBeenCalledTimes(1);
     expect(ui.onTestRoute).toHaveBeenCalledTimes(1);
     const [route, key] = ui.onTestRoute.mock.calls[0];
-    expect(route).toMatchObject({ provider: 'gemini', model: 'gemini-2.5-flash' });
+    expect(route).toMatchObject({ provider: 'gemini', model: 'gemini-3.5-flash-lite' });
     expect(key).toBeUndefined();
-    expect(ui.line()).toBe('Chat OK: gemini-2.5-flash replied "OK" in 1.2 s');
+    expect(ui.line()).toBe('Chat OK: gemini-3.5-flash-lite replied "OK" in 1.2 s');
     ui.done();
   });
 

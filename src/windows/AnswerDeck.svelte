@@ -26,6 +26,7 @@
   import { handleDragRegionMouseDown } from '../lib/drag';
   import { getOsLabels } from '../lib/platform';
   import { renderAssistantMarkdown } from '../lib/markdown';
+  import 'katex/dist/katex.min.css';
   import { errorNeedsSettingsAction } from '../lib/readiness';
   import { stripReasoningTags } from '../lib/sanitizer';
   import type { AnswerEntry, AppSettings, ChatSession, TranscriptLine, TyperStatusPayload } from '../lib/types';
@@ -53,6 +54,7 @@
     onChangeIndex: (index: number) => void;
     onSubmitFollowUp: (prompt: string) => void;
     onSolveTranscript: (text: string) => void;
+    onCancelAnswer?: (sessionId: string, requestId: string) => void;
     onToggleMic?: () => void;
     onOpenSettings?: () => void;
     onOpenUrl?: (url: string) => void;
@@ -90,6 +92,7 @@
     onChangeIndex,
     onSubmitFollowUp,
     onSolveTranscript,
+    onCancelAnswer,
     onToggleMic,
     onOpenSettings,
     onOpenUrl,
@@ -129,18 +132,30 @@
   const activeChat = $derived(effectiveSessions[activeSessionIndex] ?? effectiveSessions[0]);
 
   const latestEntry = $derived(entries[activeIndex] ?? entries[entries.length - 1] ?? null);
-  const renderedEntries = $derived(
-    entries.map((entry) => {
-      const cleanedText = stripReasoningTags(entry.content);
-      return {
-        entry,
-        cleanedText,
-        rendered: renderAssistantMarkdown(cleanedText, {
-          stripCodeBlocksToSidebar: showCodeSidebar,
-        }),
-      };
-    })
-  );
+  const markdownCache = new Map<string, {
+    content: string;
+    sidebar: boolean;
+    cleanedText: string;
+    rendered: ReturnType<typeof renderAssistantMarkdown>;
+  }>();
+  const renderedEntries = $derived.by(() => {
+    const currentIds = new Set(entries.map((entry) => entry.id));
+    for (const id of markdownCache.keys()) {
+      if (!currentIds.has(id)) markdownCache.delete(id);
+    }
+    return entries.map((entry) => {
+      let cached = markdownCache.get(entry.id);
+      if (!cached || cached.content !== entry.content || cached.sidebar !== showCodeSidebar) {
+        const cleanedText = stripReasoningTags(entry.content);
+        cached = {
+          content: entry.content, sidebar: showCodeSidebar, cleanedText,
+          rendered: renderAssistantMarkdown(cleanedText, { stripCodeBlocksToSidebar: showCodeSidebar }),
+        };
+        markdownCache.set(entry.id, cached);
+      }
+      return { entry, cleanedText: cached.cleanedText, rendered: cached.rendered };
+    });
+  });
   const latestRendered = $derived(renderedEntries[renderedEntries.length - 1] ?? null);
 
   const allCodeSnippets = $derived.by(() => {
@@ -623,6 +638,13 @@
                   <div class="text-[11px] text-slate-400 border-l-2 border-emerald-400/50 pl-2 line-clamp-2">
                     {item.entry.prompt}
                   </div>
+                {/if}
+                {#if item.entry.streaming && item.entry.provider && onCancelAnswer}
+                  <button
+                    type="button"
+                    class="ml-auto shrink-0 rounded px-2 py-1 text-[11px] text-slate-200 hover:bg-white/10"
+                    onclick={() => onCancelAnswer?.(activeSessionId, item.entry.id)}
+                  >Stop answer</button>
                 {/if}
               </div>
 

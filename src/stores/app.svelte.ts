@@ -14,8 +14,13 @@ import type {
   LlmProviderId,
   LogEntry,
   ModelDownloadProgress,
+  ModelSpec,
   ProviderRoute,
+  ProviderUsageSnapshot,
+  KnowledgeDocument,
+  KnowledgeInput,
   RouteTestReport,
+  RoutingDecision,
   StealthStatus,
   StreamDelta,
   TranscriptLine,
@@ -37,7 +42,9 @@ export interface AppBootstrapPayload {
 
 export const defaultSettings: AppSettings = {
   codingLanguage: 'cpp',
-  activeSkill: 'dsa',
+  activeSkill: 'auto',
+  personalKbEnabled: false,
+  groqReasoningEnabled: false,
   audioSourceMode: 'dual',
   sttEngine: 'local_whisper',
   whisperModel: 'small.q5_0',
@@ -58,8 +65,8 @@ export const defaultSettings: AppSettings = {
   },
   windowGapPx: 10,
   routes: [
-    { provider: 'gemini', model: 'gemini-2.5-flash', enabled: true },
-    { provider: 'groq', model: 'openai/gpt-oss-120b', enabled: false },
+    { provider: 'gemini', model: 'gemini-3.5-flash-lite', enabled: true },
+    { provider: 'groq', model: 'qwen/qwen3.8-27b', enabled: true },
     { provider: 'openrouter', model: 'openrouter/auto', enabled: false },
     { provider: 'openai', model: 'gpt-4.1-mini', enabled: false },
     { provider: 'anthropic', model: 'claude-sonnet-4-20250514', enabled: false },
@@ -91,6 +98,21 @@ export function createHudClient() {
     async getGitHubStats(): Promise<GitHubRepoStats> {
       return invoke<GitHubRepoStats>('get_github_repo_stats');
     },
+    async getProviderUsage(): Promise<ProviderUsageSnapshot[]> {
+      return invoke<ProviderUsageSnapshot[]>('get_provider_usage');
+    },
+    async getHybridModelRegistry(): Promise<ModelSpec[]> {
+      return invoke<ModelSpec[]>('get_hybrid_model_registry');
+    },
+    async getLastRoutingDecision(): Promise<RoutingDecision | null> {
+      return invoke<RoutingDecision | null>('get_last_routing_decision');
+    },
+    listKnowledge: () => invoke<KnowledgeDocument[]>('list_kb_documents'),
+    saveKnowledge: (input: KnowledgeInput) =>
+      invoke<[KnowledgeDocument, boolean]>('upsert_kb_document', { input }),
+    deleteKnowledge: (id: string) => invoke<boolean>('delete_kb_document', { id }),
+    cancelAnswer: (sessionId: string, requestId: string) =>
+      invoke<void>('cancel_answer', { sessionId, requestId }),
     async updateSettings(next: AppSettings): Promise<StealthStatus> {
       return invoke<StealthStatus>('update_settings', { next });
     },
@@ -178,13 +200,15 @@ export function createHudClient() {
     },
     async askAiPrompt(
       prompt: string,
-      source: 'chat' | 'voice' = 'chat'
+      source: 'chat' | 'voice' = 'chat',
+      sessionId?: string,
     ): Promise<void> {
       const requestId = crypto.randomUUID();
       return invoke('ask_ai_prompt', {
         requestId,
         prompt,
         source,
+        sessionId,
       });
     },
     async solveDroppedFile(path: string): Promise<void> {

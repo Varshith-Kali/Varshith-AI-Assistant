@@ -8,6 +8,7 @@
   import type { MacosPermissionsStatus } from './lib/platform';
   import { checkAiReadiness, checkVoiceReadiness } from './lib/readiness';
   import { createSingleFlight } from './lib/singleFlight';
+  import { createStreamBatch } from './lib/streamBatch';
   import type {
     AppSettings,
     AppUpdateState,
@@ -27,9 +28,7 @@
     WhisperModelSpec,
   } from './lib/types';
   import CommandPill from './windows/CommandPill.svelte';
-  import AnswerDeck from './windows/AnswerDeck.svelte';
   import SnipperOverlay from './windows/SnipperOverlay.svelte';
-  import SettingsDrawer from './windows/SettingsDrawer.svelte';
   import Onboarding from './windows/Onboarding.svelte';
 
   function resolveSurface(): HudWindowLabel {
@@ -49,12 +48,13 @@
 
   const surface = resolveSurface();
   const hud = createHudClient();
+  const streamBatch = createStreamBatch(applyDelta);
 
   let platformOs = $state<string>('windows');
   let macosPermissions = $state<MacosPermissionsStatus | null>(null);
   let settings = $state<AppSettings>(clonePlain(defaultSettings));
   let stealth = $state<StealthStatus>({
-    captureExcluded: true,
+    captureExcluded: false,
     nonActivating: true,
     layeredStripped: false,
     summary: 'Initializing OS stealth...',
@@ -179,9 +179,8 @@
           resumeSummary: text.trim(),
         };
         profile = nextProfile;
-        await hud.saveCandidateProfile(nextProfile);
         const fileName = firstPath.split(/[/\\]/).pop() ?? 'file';
-        showDropFeedback(`Loaded resume from ${fileName}`);
+        showDropFeedback(`Review and save the resume from ${fileName}`);
       } else if (surface === 'pill' || surface === 'answer') {
         await hud.solveDroppedFile(firstPath);
       }
@@ -205,6 +204,7 @@
       { jumpToLatestOnChange }
     );
     chatSessions = synced.sessions;
+    if (activeChatId !== synced.activeChatId) liveTranscript = null;
     activeChatId = synced.activeChatId;
     activeIndex = synced.activeIndex;
   }
@@ -265,10 +265,19 @@
 
   async function handleAskAiPrompt(prompt: string, source: 'chat' | 'voice') {
     try {
-      await hud.askAiPrompt(prompt, source);
+      await hud.askAiPrompt(prompt, source, bootLoaded ? activeChatId : undefined);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       showDropFeedback(msg);
+    }
+  }
+
+  async function manageChat(operation: () => Promise<unknown>) {
+    try {
+      await operation();
+    } catch (error) {
+      showDropFeedback(String(error));
+      void refreshLiveReadiness();
     }
   }
 
@@ -357,6 +366,7 @@
         apiKeysConfigured = keys;
       }),
       hud.onListeningChanged((nextListening) => {
+        if (nextListening && !listening) liveTranscript = null;
         listening = nextListening;
       }),
       hud.onAudioError((msg) => {
@@ -384,6 +394,9 @@
         activeIndex = 0;
       }),
       hud.onChatsUpdated((payload) => {
+        streamBatch.reconcile((sessionId, requestId) => payload.sessions.some((chat) =>
+          chat.id === (sessionId ?? activeChatId)
+          && chat.entries.some((entry) => entry.id === requestId && entry.streaming)));
         syncChatsFromBackend(payload.sessions, payload.activeSessionId, true);
       }),
       hud.onFocusFollowup(() => {
@@ -409,17 +422,17 @@
         }
       }),
       hud.onAnswerInit((init) => {
-        const next = upsertAnswerInit(chatSessions, activeChatId, init);
+        const next = upsertAnswerInit(chatSessions, activeChatId, init, activeIndex, !bootLoaded);
         chatSessions = next.sessions;
         activeChatId = next.activeChatId;
         activeIndex = next.activeIndex;
         answerOpen = true;
       }),
       hud.onAnswerDelta((delta) => {
-        applyDelta(delta);
+        streamBatch.push(delta);
       }),
       hud.onTranscriptLine((line) => {
-        liveTranscript = line;
+        if (!line.sessionId || line.sessionId === activeChatId) liveTranscript = line;
       }),
       hud.onShortcutSnap(() => {
         if (surface === 'pill') {
@@ -432,6 +445,7 @@
         }
       }),
       hud.onPanicWipe(() => {
+        streamBatch.reset();
         liveTranscript = null;
         listening = false;
         answerOpen = false;
@@ -521,6 +535,7 @@
     })();
 
     return () => {
+      streamBatch.reset();
       window.removeEventListener('focus', onWindowFocus);
       document.removeEventListener('visibilitychange', onDocumentVisibility);
       window.removeEventListener('error', onWindowError);
@@ -544,6 +559,7 @@
       // The backend restarts a running listener when a voice setting changes, for every window.
       stealth = await hud.updateSettings(next);
     } catch (err) {
+      void refreshLiveReadiness();
       showDropFeedback(err instanceof Error ? err.message : String(err));
     }
   }
@@ -619,6 +635,7 @@
     onDismissFeedback={dismissFeedback}
   />
 {:else if surface === 'answer'}
+  {#await import('./windows/AnswerDeck.svelte') then { default: AnswerDeck }}
   <AnswerDeck
     {platformOs}
     {settings}
@@ -633,17 +650,19 @@
     {fileDragActive}
     {dropFeedback}
     onDismissFeedback={dismissFeedback}
-    onSelectSession={(sessionId) => {
-      activeChatId = sessionId;
-      const target = chatSessions.find((s) => s.id === sessionId);
-      activeIndex = Math.max(0, (target?.entries.length ?? 1) - 1);
-      void hud.selectChatSession(sessionId);
-    }}
-    onCreateSession={() => void hud.createChatSession()}
-    onDeleteSession={(sessionId) => void hud.deleteChatSession(sessionId)}
+    onSelectSession={(sessionId) => void manageChat(() => hud.selectChatSession(sessionId))}
+    onCreateSession={() => void manageChat(hud.createChatSession)}
+    onDeleteSession={(sessionId) => void manageChat(() => hud.deleteChatSession(sessionId))}
     onChangeIndex={(idx) => (activeIndex = idx)}
     onSubmitFollowUp={(prompt) => void handleAskAiPrompt(prompt, 'chat')}
     onSolveTranscript={(text) => void handleAskAiPrompt(text, 'voice')}
+    onCancelAnswer={async (sessionId, requestId) => {
+      try {
+        await hud.cancelAnswer(sessionId, requestId);
+      } catch (error) {
+        showDropFeedback(String(error));
+      }
+    }}
     onToggleMic={() => void toggleMicListening()}
     onOpenSettings={() => void hud.toggleSettings(true)}
     onOpenUrl={(url) => void hud.openExternalUrl(url)}
@@ -658,13 +677,16 @@
     onPauseAutoType={() => void hud.pauseAutoType()}
     onResumeAutoType={() => void hud.resumeAutoType()}
     onStopAutoType={() => void hud.cancelAutoType()}
-    onClearHistory={() => void hud.createChatSession()}
+    onClearHistory={() => void manageChat(hud.createChatSession)}
     onClose={() => {
       answerOpen = false;
       void hud.closeAnswerDeck();
     }}
     onInputFocusChange={(focused) => void hud.setFocusUnlock('answer', focused)}
   />
+  {:catch}
+    <div role="alert" class="rounded bg-slate-900 p-3 text-slate-100">The Answer Deck could not load.</div>
+  {/await}
 {:else if surface === 'snipper'}
   <SnipperOverlay
     openTick={snipperOpenTick}
@@ -672,6 +694,7 @@
     onCancel={() => void hud.closeSnipper()}
   />
 {:else if surface === 'settings'}
+  {#await import('./windows/SettingsDrawer.svelte') then { default: SettingsDrawer }}
   <SettingsDrawer
     {platformOs}
     {macosPermissions}
@@ -696,8 +719,9 @@
     onCancelUpdate={() => void hud.cancelAppUpdate().then((st) => (updateState = st)).catch(() => {})}
     onListModels={(provider, key, baseUrl) => hud.listProviderModels(provider, key, baseUrl)}
     onSave={saveSettings}
-    onSaveKey={(provider, key) =>
-      void hud.setProviderApiKey(provider, key).then((keys) => (apiKeysConfigured = keys))}
+    onSaveKey={async (provider, key) => {
+      apiKeysConfigured = await hud.setProviderApiKey(provider, key);
+    }}
     onVerifyKey={(provider, key, baseUrl) => hud.verifyProviderKey(provider, key, baseUrl)}
     onDownloadWhisper={handleDownloadWhisper}
     onPauseDownload={() => {
@@ -719,10 +743,12 @@
     onCopyText={handleCopy}
     onOpenUrl={(url) => void hud.openExternalUrl(url)}
     onTestRoute={(route, key) => hud.testAiRoute(route, key)}
-    onSaveProfile={(nextProfile) => {
+    onSaveProfile={async (nextProfile) => {
+      await hud.saveCandidateProfile(nextProfile);
       profile = nextProfile;
-      void hud.saveCandidateProfile(nextProfile);
     }}
+    knowledgeClient={hud}
+    onLoadDiagnostics={() => Promise.all([hud.getProviderUsage(), hud.getLastRoutingDecision()])}
     onResetDefaults={() =>
       void hud.resetSettingsToDefaults().then((boot) => {
         settings = boot.settings;
@@ -733,6 +759,9 @@
     onClose={() => void hud.toggleSettings(false)}
     onQuit={() => void hud.quitApp()}
   />
+  {:catch}
+    <div role="alert" class="rounded bg-slate-900 p-3 text-slate-100">Settings could not load.</div>
+  {/await}
 {:else}
   <Onboarding
     {platformOs}

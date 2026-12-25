@@ -236,7 +236,7 @@
               <span>@OpenCluely V2</span>
             </div>
             <h1 class="text-xl font-semibold tracking-tight text-white">
-              Initializing Invisible Copilot
+              Starting OpenCluely
             </h1>
             <p class="text-xs text-slate-400 max-w-xs mx-auto">
               {loadProgress < 50
@@ -347,7 +347,7 @@
                 <div class="flex items-center justify-between gap-2 flex-wrap">
                   <div class="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[10px] font-medium text-emerald-200">
                     <Shield class="w-3 h-3" />
-                    <span>Invisible on Screen Share</span>
+                    <span>Screen Capture Exclusion</span>
                   </div>
 
                   <button
@@ -371,22 +371,22 @@
                   </button>
                 </div>
 
-                <h1 class="text-lg font-semibold text-white">Undetectable AI Copilot Built for Live Screens</h1>
+                <h1 class="text-lg font-semibold text-white">Desktop AI Assistant for Calls and Coding</h1>
                 <p class="text-xs text-slate-300 leading-relaxed">
-                  Zero accounts, zero telemetry. OpenCluely hides from Zoom, Teams, Meet, Discord & OBS, hears audio invisibly offline, and types clean code without touching your clipboard.
+                  Capture a region, transcribe audio locally with Whisper, or connect an AI provider for answers.
                 </p>
               </div>
 
               <div class="grid grid-cols-3 gap-2.5">
                 <div class="rounded-xl border border-cyan-400/20 bg-cyan-500/[0.05] p-3 space-y-1.5">
                   <AudioLines class="w-4 h-4 text-cyan-300" />
-                  <div class="text-[11px] font-semibold text-slate-100">Invisible Audio Input</div>
-                  <div class="text-[10px] text-slate-400 leading-snug">Silent mic + speaker loopback capture offline via Whisper with zero cloud keys.</div>
+                  <div class="text-[11px] font-semibold text-slate-100">Audio Transcription</div>
+                  <div class="text-[10px] text-slate-400 leading-snug">Use the microphone, speaker audio, or both. Offline Whisper requires a local model.</div>
                 </div>
                 <div class="rounded-xl border border-emerald-400/20 bg-emerald-500/[0.05] p-3 space-y-1.5">
                   <EyeOff class="w-4 h-4 text-emerald-300" />
-                  <div class="text-[11px] font-semibold text-slate-100">Stealth Screen & Focus</div>
-                  <div class="text-[10px] text-slate-400 leading-snug">Hidden on recordings; clicking controls never triggers browser tab-switch alerts.</div>
+                  <div class="text-[11px] font-semibold text-slate-100">Capture and Focus Controls</div>
+                  <div class="text-[10px] text-slate-400 leading-snug">Capture exclusion depends on the operating system and sharing app. Verify the share preview.</div>
                 </div>
                 <div class="rounded-xl border border-violet-400/20 bg-violet-500/[0.05] p-3 space-y-1.5">
                   <Keyboard class="w-4 h-4 text-violet-300" />

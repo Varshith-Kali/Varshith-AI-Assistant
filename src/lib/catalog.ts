@@ -19,6 +19,7 @@ export const CODING_LANGUAGES: readonly CodingLanguageMeta[] = [
 ];
 
 export const BUILTIN_SKILLS: readonly SkillMeta[] = [
+  { id: 'auto', name: 'Automatic', shortLabel: 'Auto', description: 'Adapt to the current question or discussion.' },
   {
     id: 'dsa',
     name: 'DSA & Coding',
@@ -66,6 +67,13 @@ export const BUILTIN_SKILLS: readonly SkillMeta[] = [
     description: 'Direct answers, dictation help, and open-ended technical Q&A.',
   },
   {
+    id: 'cybersec_ai',
+    name: 'CyberSec & AI Copilot',
+    shortLabel: 'SecAI',
+    description: 'Direct, practical, security-conscious answers grounded in your local KB.',
+    requiresCodeLanguage: false,
+  },
+  {
     id: 'custom',
     name: 'Custom Prompt',
     shortLabel: 'Custom',
@@ -86,16 +94,16 @@ export const PROVIDER_PRESETS: readonly ProviderPresetMeta[] = [
   {
     id: 'gemini',
     name: 'Google Gemini',
-    defaultModel: 'gemini-2.5-flash',
+    defaultModel: 'gemini-3.5-flash-lite',
     requiresKey: true,
-    hint: 'Fast multimodal default via Google AI Studio key.',
+    hint: 'Fastest verified free-tier multimodal/vision fallback (gemini-3.5-flash-lite median 839ms TTFT, 5/5 ok).',
   },
   {
     id: 'groq',
     name: 'Groq',
-    defaultModel: 'openai/gpt-oss-120b',
+    defaultModel: 'qwen/qwen3.8-27b',
     requiresKey: true,
-    hint: 'Sub-300ms token generation & fast Whisper fallback.',
+    hint: 'Fastest verified primary (qwen/qwen3.8-27b ~204ms TTFT) or deep reasoning (openai/gpt-oss-120b ~436ms TTFT).',
   },
   {
     id: 'openrouter',

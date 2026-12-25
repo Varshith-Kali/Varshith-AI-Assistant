@@ -114,6 +114,7 @@ export interface GitHubRepoStats {
 }
 
 export interface TranscriptLine {
+  sessionId?: string;
   id: string;
   speaker: 'you' | 'interviewer';
   text: string;
@@ -162,6 +163,16 @@ export interface CandidateProfile {
   resumeSummary: string;
   targetRole: string;
   jobDescription: string;
+  displayName?: string;
+  responseStyle?: string;
+  responseLength?: string;
+  technicalBackground?: string;
+  expertise?: string;
+  currentProjects?: string;
+  workActivities?: string;
+  preferredLanguages?: string;
+  tools?: string;
+  referenceNotes?: string;
 }
 
 export interface CaptureRect {
@@ -209,6 +220,88 @@ export interface AppUpdateState {
   canCancel: boolean;
 }
 
+export type TaskKind =
+  | 'vision'
+  | 'multimodal'
+  | 'complex_reasoning'
+  | 'fast_text'
+  | 'background_summary'
+  | 'audio_transcription';
+
+export type Modality = 'text' | 'image' | 'text_and_image' | 'audio';
+
+export type QuotaSource = 'provider_reported' | 'locally_estimated' | 'unknown';
+
+export interface ModelSpec {
+  provider: LlmProviderId;
+  modelId: string;
+  displayName: string;
+  freeTierVerified: boolean;
+  paidOnly: boolean;
+  availableForNewAccounts: boolean;
+  supportsVision: boolean;
+  supportsAudio: boolean;
+  supportsStreaming: boolean;
+  contextWindow: number;
+  measuredTtftMs?: number | null;
+  quotaSource: QuotaSource;
+  rateLimitNote: string;
+  primaryUse: string;
+}
+
+export interface RoutingDecision {
+  task: TaskKind;
+  modality: Modality;
+  selectedProvider: string;
+  selectedModel: string;
+  selectionReason: string;
+  fallbackUsed: boolean;
+  candidateCount: number;
+}
+
+export interface ProviderUsageSnapshot {
+  provider: string;
+  requests: number;
+  successes: number;
+  failures: number;
+  rateLimits: number;
+  avgFirstTokenMs?: number | null;
+  lastFirstTokenMs?: number | null;
+  lastError?: string | null;
+  cooldownRemainingSecs: number;
+}
+
+export type KnowledgeCategory =
+  | 'education'
+  | 'experience'
+  | 'internship'
+  | 'certification'
+  | 'skill'
+  | 'project'
+  | 'achievement'
+  | 'goal'
+  | 'interview'
+  | 'preference'
+  | 'custom';
+
+export interface KnowledgeDocument {
+  id: string;
+  title: string;
+  category: KnowledgeCategory;
+  source: string;
+  content: string;
+  tags: string[];
+  updatedAtMs: number;
+  contentHash: string;
+}
+
+export interface KnowledgeMatch {
+  document: KnowledgeDocument;
+  score: number;
+}
+
+export type KnowledgeInput = Pick<KnowledgeDocument, 'title' | 'content' | 'category' | 'source' | 'tags'> & { id?: string };
+
 export interface AppSettings {
   codingLanguage: string;
   activeSkill: string;
@@ -230,5 +323,7 @@ export interface AppSettings {
   typerTrimIndent: boolean;
   typerDelaySecs: number;
   typerTapEnabled: boolean;
+  personalKbEnabled?: boolean;
+  groqReasoningEnabled?: boolean;
   onboardingCompleted: boolean;
 }

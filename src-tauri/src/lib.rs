@@ -375,8 +375,9 @@ fn restart_onboarding(app: AppHandle, state: State<AppState>) -> Result<(), Stri
 fn update_settings(
     app: AppHandle,
     state: State<AppState>,
-    next: AppSettings,
+    mut next: AppSettings,
 ) -> Result<StealthStatus, String> {
+    next.enforce_capture_policy();
     let prev = {
         let mut guard = state
             .settings
@@ -649,6 +650,7 @@ fn complete_onboarding(
     next: AppSettings,
 ) -> Result<(), String> {
     let mut final_settings = next;
+    final_settings.enforce_capture_policy();
     final_settings.onboarding_completed = true;
     save_settings(&app, &final_settings)?;
     if let Ok(mut guard) = state.settings.lock() {

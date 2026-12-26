@@ -108,6 +108,12 @@ pub struct AppSettings {
 }
 
 impl AppSettings {
+    pub fn enforce_capture_policy(&mut self) {
+        if cfg!(target_os = "windows") {
+            self.stealth.exclude_from_capture = true;
+        }
+    }
+
     /// True when a running voice listener must restart: it reads these settings once at start.
     pub fn listener_settings_differ(&self, other: &AppSettings) -> bool {
         self.stt_engine != other.stt_engine
@@ -204,6 +210,7 @@ const RETIRED_GEMINI_MODELS: &[&str] = &["gemini-2.5-flash", "gemini-2.5-flash-l
 
 /// Ensures missing default provider presets are present and never boots locked in click-through mode.
 pub fn normalize_loaded_settings(mut settings: AppSettings) -> AppSettings {
+    settings.enforce_capture_policy();
     for route in &mut settings.routes {
         if route.provider == LlmProviderId::Groq && route.model.trim() == RETIRED_GROQ_MODEL {
             route.model = DEFAULT_GROQ_MODEL.to_string();
@@ -359,12 +366,17 @@ mod tests {
     fn normalize_loaded_settings_resets_click_through_and_backfills_providers() {
         let mut partial = AppSettings::default();
         partial.stealth.click_through = true;
+        partial.stealth.exclude_from_capture = false;
         partial
             .routes
             .retain(|r| r.provider == LlmProviderId::Gemini);
 
         let normalized = normalize_loaded_settings(partial);
         assert!(!normalized.stealth.click_through);
+        assert_eq!(
+            normalized.stealth.exclude_from_capture,
+            cfg!(target_os = "windows")
+        );
         assert!(
             !normalized
                 .routes

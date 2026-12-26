@@ -1395,9 +1395,14 @@
                       <Info class="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <div class="text-[11px] text-slate-400">Enable before starting a share or recording</div>
+                  <div class="text-[11px] text-slate-400">
+                    {platformOs === 'windows' ? 'Always enabled on Windows' : 'Enable before starting a share or recording'}
+                  </div>
                 </div>
-                <input
+                {#if platformOs === 'windows'}
+                  <span class="text-[11px] font-medium text-emerald-300">Required</span>
+                {:else}
+                  <input
                   type="checkbox"
                   checked={draft.stealth.excludeFromCapture}
                   onchange={(e) => {
@@ -1406,11 +1411,16 @@
                     commit(next);
                   }}
                   class="accent-emerald-400 cursor-pointer"
-                />
+                  />
+                {/if}
               </div>
               {#if openInfoKey === 'hideShare'}
                 <p class="text-[10px] text-emerald-200/90 bg-emerald-500/10 rounded-lg px-2.5 py-1.5">
-                  Capture behavior depends on the operating system and the sharing app. If a share is already running, stop and start it again after enabling exclusion. Verify the result in the shared preview.
+                  {#if platformOs === 'windows'}
+                    OpenCluely keeps its windows hidden if Windows cannot verify capture exclusion. Sharing behavior depends on the capture method. Verify the result in the receiver view.
+                  {:else}
+                    Capture behavior depends on the operating system and the sharing app. If a share is already running, stop and start it again after enabling exclusion. Verify the result in the shared preview.
+                  {/if}
                 </p>
               {/if}
             </div>

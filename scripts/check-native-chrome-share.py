@@ -150,7 +150,16 @@ def run_measurements(desktop, ws):
             desktop.evaluate(MARKER, surface)
             try:
                 visible = {**settings, "stealth": {**settings["stealth"], "excludeFromCapture": False}}
-                desktop.invoke("update_settings", {"next": visible})
+                status = desktop.invoke("update_settings", {"next": visible})
+                if status["captureExcluded"]:
+                    # Current Windows builds reject attempts to disable exclusion.
+                    require_monitor(ws)
+                    protected_pixels = call_chrome(ws, SAMPLE)
+                    stop_capture(ws)
+                    print(f"{surface}: exclusion required, receiver pixels={protected_pixels}", flush=True)
+                    if protected_pixels["magenta"] or protected_pixels["cyan"]:
+                        failures.append(surface)
+                    continue
                 require_monitor(ws)
                 baseline = call_chrome(ws, SAMPLE)
                 protected = {**settings, "stealth": {**settings["stealth"], "excludeFromCapture": True}}

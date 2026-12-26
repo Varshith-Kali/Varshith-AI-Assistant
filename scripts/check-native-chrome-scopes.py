@@ -1,12 +1,12 @@
-"""Verify the native Answer Deck against Chrome tab and Chrome window receiver frames."""
+"""Verify the native Answer Deck against Chromium browser receiver frames."""
 
+import argparse
 import contextlib
 import ctypes
 import json
 import os
 import runpy
 import subprocess
-import sys
 import tempfile
 import time
 from ctypes import wintypes
@@ -50,7 +50,7 @@ SAMPLE = """
     canvas.height = 270;
     const ctx = canvas.getContext('2d', {willReadFrequently:true});
     const maxima = {green:0, magenta:0};
-    for (let frame = 0; frame < 5; frame++) {
+    for (let frame = 0; frame < 12; frame++) {
       await new Promise(resolve => setTimeout(resolve, 125));
       ctx.drawImage(window.qaVideo, 0, 0, canvas.width, canvas.height);
       const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
@@ -91,7 +91,7 @@ def fixture_target(address):
                 if target["title"] == TITLE:
                     return target["webSocketDebuggerUrl"]
         time.sleep(0.2)
-    raise TimeoutError("Chrome share fixture did not open")
+    raise TimeoutError("Browser share fixture did not open")
 
 
 def require_protected_answer(pid):
@@ -123,17 +123,21 @@ def require_protected_answer(pid):
         raise RuntimeError("The Answer Deck HWND is not visible with WDA_EXCLUDEFROMCAPTURE")
 
 
-def check_scope(chrome, url, scope, desktop_pid):
+def check_scope(chrome, url, scope, desktop_pid, reopen_answer=None):
     options = {"video": {"frameRate": 8, "displaySurface": scope}, "audio": False}
     if scope == "browser":
         options.update(preferCurrentTab=True, selfBrowserSurface="include")
-    selector = "tab" if scope == "browser" else "window"
+    selector = {"browser": "tab", "window": "window", "monitor": "screen"}[scope]
+    capture_switch = (
+        "--auto-select-screen-capture-source" if scope == "monitor"
+        else f"--auto-select-{selector}-capture-source-by-title={TITLE}"
+    )
     with tempfile.TemporaryDirectory(prefix=f"opencluely-{selector}-", ignore_cleanup_errors=True) as profile:
         browser = subprocess.Popen([
             str(chrome), "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check",
-            "--disable-background-networking", "--disable-sync",
+            "--disable-background-networking", "--disable-sync", "--disable-backgrounding-occluded-windows",
             "--remote-allow-origins=http://localhost", f"--user-data-dir={profile}",
-            f"--auto-select-{selector}-capture-source-by-title={TITLE}", "--start-maximized", url,
+            capture_switch, "--start-maximized", url,
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             endpoint = fixture_target(Path(profile) / "DevToolsActivePort")
@@ -144,23 +148,36 @@ def check_scope(chrome, url, scope, desktop_pid):
                 surface = call(ws, OPEN_CAPTURE.replace("OPTIONS", json.dumps(options)))
                 if surface != scope:
                     raise RuntimeError(f"Expected {scope} capture, received {surface}")
+                if reopen_answer is None:
+                    require_protected_answer(desktop_pid)
+                    pixels = call(ws, SAMPLE)
+                else:
+                    call(ws, "window.startupSample = " + SAMPLE + "; true")
+                    reopen_answer()
+                    pixels = call(ws, "window.startupSample")
                 require_protected_answer(desktop_pid)
-                pixels = call(ws, SAMPLE)
-                require_protected_answer(desktop_pid)
-                print(f"{selector}: displaySurface={surface}, receiver pixels={pixels}", flush=True)
+                phase = "reopened" if reopen_answer else "visible at share start"
+                print(f"{chrome.stem} {selector} ({phase}): displaySurface={surface}, receiver pixels={pixels}", flush=True)
                 if pixels["green"] < 2000 or pixels["magenta"] > 0:
                     raise RuntimeError(f"Unexpected {selector} receiver pixels")
                 monitor["stop_capture"](ws)
         finally:
             browser.terminate()
-            browser.wait(timeout=5)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                browser.wait(timeout=5)
 
 
 def main():
-    exe = Path(sys.argv[1]).resolve(strict=True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable", type=Path)
+    parser.add_argument("--browser", type=Path, action="append", help="Browser executable. Defaults to Chrome.")
+    parser.add_argument("--monitor", action="store_true", help="Also test entire-screen sharing.")
+    args = parser.parse_args()
+    exe = args.executable.resolve(strict=True)
     if qa["QA_ID"].encode() not in exe.read_bytes():
         raise SystemExit("Use a build with identifier dev.opencluely.qa.")
-    chrome = Path(os.environ["ProgramFiles"]) / "Google/Chrome/Application/chrome.exe"
+    browsers = args.browser or [Path(os.environ["ProgramFiles"]) / "Google/Chrome/Application/chrome.exe"]
+    scopes = ("browser", "window", "monitor") if args.monitor else ("browser", "window")
     server = ThreadingHTTPServer(("127.0.0.1", 0), Page)
     Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}/"
@@ -180,12 +197,22 @@ def main():
             state = desktop.invoke("get_app_state")
             if not (state["visibility"]["answerOpen"] and state["stealth"]["captureExcluded"]):
                 raise RuntimeError("The native Answer Deck is not open and protected")
-            for scope in ("browser", "window"):
-                try:
-                    check_scope(chrome, url, scope, desktop.process.pid)
-                except (RuntimeError, TimeoutError, websocket.WebSocketTimeoutException) as error:
-                    failures.append(scope)
-                    print(f"{scope}: {error}", flush=True)
+            for browser in browsers:
+                for scope in scopes:
+                    try:
+                        check_scope(browser, url, scope, desktop.process.pid)
+                        if scope == "monitor":
+                            desktop.invoke("close_answer_deck")
+                            try:
+                                check_scope(
+                                    browser, url, scope, desktop.process.pid,
+                                    reopen_answer=lambda: desktop.invoke("open_answer_deck"),
+                                )
+                            finally:
+                                desktop.invoke("open_answer_deck")
+                    except (RuntimeError, TimeoutError, websocket.WebSocketTimeoutException) as error:
+                        failures.append(f"{browser.stem} {scope}")
+                        print(f"{browser.stem} {scope}: {error}", flush=True)
         finally:
             desktop.invoke("close_answer_deck")
             desktop.invoke("update_settings", {"next": settings})

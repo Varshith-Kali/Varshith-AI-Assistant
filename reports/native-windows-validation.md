@@ -66,6 +66,10 @@ The capture fixture, native IPC, response and audio checks are in [scripts/check
 
 The local README now describes capture exclusion and updater support within these limits. [Upstream GitHub README](https://github.com/TechyCSR/OpenCluely)
 
+### Required Windows capture exclusion
+
+The Windows build now overrides legacy or incoming settings that try to turn off capture exclusion. Each window is verified before it is shown, and an affinity failure leaves the window hidden. Native QA verified that an attempt to disable the setting was ignored and that all five OpenCluely windows reported exclusion while visible. Chrome and Edge tab receiver frames showed the test page and zero Answer Deck marker pixels. Comet's tab-share preview excluded the verified visible Answer Deck marker. The local Comet capture showed 126,614 green test pixels and zero magenta pixels. A local GDI desktop screenshot also contained zero marker pixels. The current window and entire-screen browser retests did not show the positive-control pixels. The earlier Chrome receiver results above remain evidence for that prior setup. Windows display affinity covers supported capture APIs. [Microsoft display affinity documentation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity)
+
 ## Windows Bluetooth audio routing
 
 System Audio follows the Windows default playback endpoint. The audio worker reopens capture when that endpoint changes and retries when Windows temporarily has no usable endpoint. Microphone capture follows the default recording endpoint independently. Choose the system default output in meeting apps that offer a separate audio setting.

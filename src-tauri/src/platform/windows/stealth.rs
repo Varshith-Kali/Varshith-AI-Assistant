@@ -333,7 +333,7 @@ unsafe extern "system" fn overlay_subclass_proc(
         WM_DWMCOMPOSITIONCHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
             // A DWM restart, a monitor change or a driver reset can drop display
             // affinity while the overlay stays visible. Re-apply it immediately.
-            if let Err(err) = apply_display_affinity(hwnd, exclude_from_capture != 0) {
+            if let Err(err) = apply_capture_policy(hwnd, exclude_from_capture != 0) {
                 tracing::warn!(error = %err, "Failed refreshing capture affinity after display/DWM change");
             }
         }
@@ -382,14 +382,25 @@ fn apply_display_affinity(hwnd: HWND, exclude: bool) -> Result<(), String> {
     };
     unsafe { SetWindowDisplayAffinity(hwnd, affinity) }.map_err(|error| error.to_string())?;
     let mut actual = 0;
-    // Some window styles do not support readback. A successful mismatched readback is a failure.
-    if unsafe { GetWindowDisplayAffinity(hwnd, &mut actual) }.is_ok() && actual != affinity.0 {
+    unsafe { GetWindowDisplayAffinity(hwnd, &mut actual) }.map_err(|error| error.to_string())?;
+    if actual != affinity.0 {
         return Err(format!(
             "Windows reported capture affinity {actual:#x}, expected {:#x}",
             affinity.0
         ));
     }
     Ok(())
+}
+
+fn apply_capture_policy(hwnd: HWND, exclude: bool) -> Result<(), String> {
+    apply_display_affinity(hwnd, exclude).map_err(|error| {
+        if exclude {
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+        format!("Windows capture exclusion could not be verified: {error}")
+    })
 }
 
 pub fn show_window_no_activate(
@@ -405,14 +416,6 @@ pub fn show_window_no_activate(
         let _ = win.set_always_on_top(topmost);
         let _ = win.set_ignore_cursor_events(cfg.click_through);
         unsafe {
-            if let Err(err) = apply_display_affinity(hwnd, cfg.exclude_from_capture) {
-                tracing::warn!(
-                    window = %win.label(),
-                    exclude = cfg.exclude_from_capture,
-                    error = %err,
-                    "SetWindowDisplayAffinity failed in show_window_no_activate"
-                );
-            }
             let current_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             let next_ex = compute_ex_style_bits(current_ex, &cfg, allow_focus);
             if next_ex != current_ex {
@@ -422,6 +425,7 @@ pub fn show_window_no_activate(
                 let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
             }
         }
+        apply_capture_policy(hwnd, cfg.exclude_from_capture)?;
         let _ = win.as_ref().show();
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -496,15 +500,6 @@ pub fn show_window_focused_synced(
         let _ = win.set_always_on_top(true);
         let _ = win.set_ignore_cursor_events(false);
         unsafe {
-            // Apply display affinity & clear WS_EX_NOACTIVATE *before* showing so no initial frame leaks.
-            if let Err(err) = apply_display_affinity(hwnd, cfg.exclude_from_capture) {
-                tracing::warn!(
-                    window = %win.label(),
-                    exclude = cfg.exclude_from_capture,
-                    error = %err,
-                    "SetWindowDisplayAffinity failed in show_window_focused_synced"
-                );
-            }
             let current_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             let mut local_cfg = cfg.clone();
             local_cfg.click_through = false;
@@ -513,6 +508,7 @@ pub fn show_window_focused_synced(
                 let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex);
             }
         }
+        apply_capture_policy(hwnd, cfg.exclude_from_capture)?;
         let _ = win.as_ref().show();
         let _ = win.show();
         unsafe {
@@ -607,7 +603,6 @@ impl WindowsStealth {
             NON_ACTIVATING_LOCK.store(cfg.non_activating, Ordering::Release);
             CURSOR_LOCK.store(cfg.lock_cursor, Ordering::Release);
             set_overlay_subclass(hwnd, cfg.exclude_from_capture);
-            let affinity_ok = apply_display_affinity(hwnd, cfg.exclude_from_capture).is_ok();
 
             let current_ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
             let is_visible = unsafe { IsWindowVisible(hwnd).as_bool() };
@@ -631,6 +626,9 @@ impl WindowsStealth {
                 }
             }
 
+            let affinity_ok = apply_capture_policy(hwnd, cfg.exclude_from_capture)
+                .inspect_err(|error| tracing::warn!(window = %win.label(), %error))
+                .is_ok();
             let summary = if affinity_ok && cfg.exclude_from_capture {
                 if cfg.opaque_mode {
                     "Windows capture exclusion applied · Solid view".to_string()
@@ -640,7 +638,7 @@ impl WindowsStealth {
             } else if !cfg.exclude_from_capture {
                 "Visible in screen share (hiding disabled)".to_string()
             } else {
-                "Screen-share hiding unsupported on this display driver".to_string()
+                "Overlay hidden because Windows could not verify capture exclusion".to_string()
             };
 
             Ok(StealthStatus {

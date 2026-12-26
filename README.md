@@ -70,7 +70,7 @@ Compared to the [v1 Electron edition (`v1` branch)](https://github.com/TechyCSR/
 
 **[Download for Windows 10 or 11 (x64)](https://github.com/Varshith-Kali/Varshith-AI-Assistant/releases/latest/download/OpenCluely-Windows-x64-Setup.exe)**
 
-Run the installer, then open **OpenCluely** from the Windows Start menu. The installer is unsigned. Download future versions from this repository.
+Run the installer, then open **OpenCluely** from the Windows Start menu. Required capture exclusion needs Windows 10 version 2004 or newer, or Windows 11. The installer is unsigned. [Microsoft’s capture-exclusion requirements](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity)
 
 ## Personalize your profile
 

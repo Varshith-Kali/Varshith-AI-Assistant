@@ -114,6 +114,8 @@
   let selectedSnippetIndex = $state(0);
   let tapSnippetKey = $state<string | null>(null);
   let followUpInput = $state<HTMLInputElement | null>(null);
+  let transcriptDraft = $state<{ text: string; sessionId: string } | null>(null);
+  let transcriptInput = $state<HTMLInputElement | null>(null);
   let scrollContainer = $state<HTMLDivElement | null>(null);
   let lastDictatedId = '';
   let lastSnippetCount = 0;
@@ -215,10 +217,30 @@
     if (panicWipeTick > lastPanicTick) {
       lastPanicTick = panicWipeTick;
       followUp = '';
+      transcriptDraft = null;
       tapSnippetKey = null;
       selectedSnippetIndex = 0;
     }
   });
+
+  $effect(() => {
+    if (transcriptDraft && transcriptDraft.sessionId !== activeSessionId) {
+      transcriptDraft = null;
+    }
+  });
+
+  $effect(() => {
+    if (!transcriptInput) return;
+    transcriptInput.focus();
+    return () => onInputFocusChange(false);
+  });
+
+  function answerEditedTranscript() {
+    const question = transcriptDraft?.text.trim();
+    if (!question || aiBlockedReason) return;
+    transcriptDraft = null;
+    onSolveTranscript(question);
+  }
 
   const surfaceStyle = $derived(
     settings.stealth.opaqueMode
@@ -580,7 +602,30 @@
     {/if}
 
     <!-- Live Voice Captions Ticker -->
-    {#if listening || liveTranscript}
+    {#if transcriptDraft && transcriptDraft.sessionId === activeSessionId}
+      <form
+        class="px-3 py-1.5 border-b border-white/10 bg-cyan-950/30 text-[11px] flex items-center gap-2 shrink-0"
+        onsubmit={(event) => {
+          event.preventDefault();
+          answerEditedTranscript();
+        }}
+      >
+        <input
+          bind:this={transcriptInput}
+          value={transcriptDraft.text}
+          oninput={(event) => {
+            if (transcriptDraft) transcriptDraft.text = event.currentTarget.value;
+          }}
+          aria-label="Edit voice transcript"
+          onpointerdown={() => onInputFocusChange(true)}
+          onfocus={() => onInputFocusChange(true)}
+          onblur={() => onInputFocusChange(false)}
+          class="min-w-0 flex-1 rounded border border-white/15 bg-black/25 px-2 py-1 text-slate-100"
+        />
+        <button type="submit" disabled={Boolean(aiBlockedReason) || !transcriptDraft.text.trim()} title={aiBlockedReason} class="rounded bg-cyan-500/25 px-2 py-1 text-cyan-100 disabled:opacity-50">Answer</button>
+        <button type="button" onclick={() => { transcriptDraft = null; }} class="rounded px-2 py-1 text-slate-200">Cancel</button>
+      </form>
+    {:else if listening || liveTranscript}
       <div class="px-3 py-1.5 border-b border-white/10 bg-cyan-950/30 text-[11px] flex items-center justify-between gap-2 shrink-0">
         <div class="flex items-center gap-2 min-w-0">
           <span class="font-mono uppercase text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 shrink-0 {listening ? 'led-pulse' : ''}">
@@ -596,17 +641,27 @@
           </span>
         </div>
         {#if liveTranscript?.isFinal && liveTranscript.text.trim()}
-          <button
-            type="button"
-            aria-disabled={Boolean(aiBlockedReason)}
-            onclick={() => onSolveTranscript(liveTranscript.text)}
-            class="shrink-0 rounded px-2 py-0.5 text-[10px] font-medium {aiBlockedReason
-              ? 'bg-rose-500/20 text-rose-200 opacity-65 cursor-not-allowed'
-              : 'bg-cyan-500/25 hover:bg-cyan-500/40 text-cyan-100 cursor-pointer'}"
-            title={aiBlockedReason ?? 'Send transcript to AI'}
-          >
-            Answer
-          </button>
+          <div class="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onclick={() => {
+                if (liveTranscript) transcriptDraft = { text: liveTranscript.text, sessionId: activeSessionId };
+              }}
+              class="rounded px-2 py-0.5 text-[10px] text-cyan-100 hover:bg-cyan-500/25"
+              title="Edit transcript before answering"
+            >Edit</button>
+            <button
+              type="button"
+              aria-disabled={Boolean(aiBlockedReason)}
+              onclick={() => onSolveTranscript(liveTranscript.text)}
+              class="shrink-0 rounded px-2 py-0.5 text-[10px] font-medium {aiBlockedReason
+                ? 'bg-rose-500/20 text-rose-200 opacity-65 cursor-not-allowed'
+                : 'bg-cyan-500/25 hover:bg-cyan-500/40 text-cyan-100 cursor-pointer'}"
+              title={aiBlockedReason ?? 'Send transcript to AI'}
+            >
+              Answer
+            </button>
+          </div>
         {/if}
       </div>
     {/if}

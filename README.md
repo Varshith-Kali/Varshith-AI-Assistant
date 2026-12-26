@@ -88,9 +88,11 @@ For a public question that needs a live source, type `/research` followed by the
 
 1. **Setup Wizard:** Review capture exclusion, configure and test your AI route, and choose your offline Whisper model.
 2. **Snap (`Ctrl+Shift+S`) or Snip (`Ctrl+Shift+A`):** Captures your problem and opens the Answer Box with streaming explanations on the left and clean code in the **Code Sidebar** on the right.
-3. **Live Voice (`Alt+R`):** Captures mic + speaker audio with live captions so you can solve spoken questions straight in the active chat.
+3. **Live Voice (`Alt+R`):** Listen for spoken questions in the active chat, even through long pauses. Choose **Edit** on a finished caption to correct it before selecting **Answer**.
 4. **Stay in Context (`< >`):** Follow-ups, voice turns, files, and screenshots stay grouped per chat session.
 5. **Type Cleanly:** Hit **Type** (or enable **Tap** when turned on in Settings) and steer anytime with `Play` / `Pause` / `End` or `Esc`. Typing waits while you hold `Ctrl`, `Alt` or `Win`, so no typed key becomes a shortcut.
+
+Under **Preferences → Audio & Whisper**, choose **System Audio Only** to capture the remote speaker directly. With Offline Voice or Groq Cloud Voice, add names and technical terms under **Speech vocabulary**.
 
 ---
 

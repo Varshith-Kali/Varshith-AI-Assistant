@@ -1,6 +1,7 @@
 use crate::platform::traits::AudioSourceKind;
 use std::collections::VecDeque;
 use std::path::Path;
+use std::time::Duration;
 use whisper_rs::{WhisperVadContext, WhisperVadContextParams};
 
 pub const SILERO_VAD_MODEL_URL: &str =
@@ -80,10 +81,13 @@ impl VadScorer for AdaptiveRmsVad {
 pub struct SileroVadGgml {
     ctx: WhisperVadContext,
     context: [f32; 512],
+    mic_noise_floor: Option<f32>,
 }
 
+const INITIAL_MIC_NOISE_FLOOR: f32 = 0.003;
+
 impl SileroVadGgml {
-    pub fn try_load(model_path: &Path) -> Result<Self, String> {
+    pub fn try_load(model_path: &Path, source: AudioSourceKind) -> Result<Self, String> {
         if !model_path.is_file() {
             return Err("ggml-silero-v5.1.2.bin not downloaded".to_string());
         }
@@ -99,6 +103,8 @@ impl SileroVadGgml {
         Ok(Self {
             ctx,
             context: [0.0f32; 512],
+            mic_noise_floor: (source == AudioSourceKind::Microphone)
+                .then_some(INITIAL_MIC_NOISE_FLOOR),
         })
     }
 }
@@ -113,27 +119,64 @@ impl VadScorer for SileroVadGgml {
         let mut window = Vec::with_capacity(self.context.len() + frame_16khz.len());
         window.extend_from_slice(&self.context);
         window.extend_from_slice(frame_16khz);
+        if self.mic_noise_floor.is_some() {
+            lift_quiet_mic(&mut window[self.context.len()..]);
+        }
 
-        let tail_start = frame_16khz.len().saturating_sub(self.context.len());
         let copy_len = frame_16khz.len().min(self.context.len());
         if copy_len > 0 {
             self.context.copy_within(copy_len.., 0);
-            self.context[512 - copy_len..].copy_from_slice(&frame_16khz[tail_start..]);
+            self.context[512 - copy_len..].copy_from_slice(&window[window.len() - copy_len..]);
         }
 
         if self.ctx.detect_speech(&window).is_err() {
             return 0.0;
         }
-        self.ctx
+        let probability = self
+            .ctx
             .probabilities()
             .iter()
             .copied()
             .fold(0.0f32, f32::max)
-            .clamp(0.0, 1.0)
+            .clamp(0.0, 1.0);
+        if let Some(noise_floor) = &mut self.mic_noise_floor {
+            // Compare levels before gain so boosting quiet speech does not turn
+            // steady room noise into a continuous utterance.
+            let mean_power =
+                frame_16khz.iter().map(|s| s * s).sum::<f32>() / frame_16khz.len() as f32;
+            let rms = mean_power.sqrt();
+            if !rms.is_finite() {
+                return 0.0;
+            }
+            let above_noise = rms >= *noise_floor * 2.5;
+            if !above_noise || probability < 0.2 {
+                *noise_floor = (*noise_floor * 0.96 + rms * 0.04).clamp(0.0003, 0.08);
+            }
+            if !above_noise {
+                return 0.0;
+            }
+        }
+        probability
     }
 
     fn reset(&mut self) {
         self.context.fill(0.0);
+        if let Some(noise_floor) = &mut self.mic_noise_floor {
+            *noise_floor = INITIAL_MIC_NOISE_FLOOR;
+        }
+    }
+}
+
+pub(crate) fn lift_quiet_mic(samples: &mut [f32]) {
+    let peak = samples
+        .iter()
+        .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+    // Raise quiet speech conservatively, preserving relative levels and headroom.
+    if (0.005..0.18).contains(&peak) {
+        let gain = (0.18 / peak).min(3.0);
+        for sample in samples {
+            *sample *= gain;
+        }
     }
 }
 
@@ -146,7 +189,9 @@ pub struct TurnDetector {
     partial_interval_samples: usize,
     pre_roll_samples: usize,
     active: bool,
+    onset_samples: usize,
     silence_accum_ms: u32,
+    voiced_samples: usize,
     samples_since_partial: usize,
     pre_roll: VecDeque<f32>,
     utterance: Vec<f32>,
@@ -166,7 +211,9 @@ impl TurnDetector {
             partial_interval_samples,
             pre_roll_samples,
             active: false,
+            onset_samples: 0,
             silence_accum_ms: 0,
+            voiced_samples: 0,
             samples_since_partial: 0,
             pre_roll: VecDeque::with_capacity(pre_roll_samples + 1024),
             utterance: Vec::new(),
@@ -191,7 +238,7 @@ impl TurnDetector {
         let frame_ms = ((samples.len() as u64 * 1000) / u64::from(self.sample_rate)).max(1) as u32;
         // Starting a turn needs stronger evidence than continuing one. Microphone
         // speech can be quieter, especially when the mic picks up a distant speaker.
-        let speech_threshold = match (source, self.active) {
+        let speech_threshold = match (source, self.active || self.onset_samples > 0) {
             (AudioSourceKind::Microphone, false) => 0.42,
             (AudioSourceKind::Microphone, true) => 0.30,
             (AudioSourceKind::Loopback, false) => 0.48,
@@ -200,18 +247,31 @@ impl TurnDetector {
         let is_speech = speech_prob >= speech_threshold;
 
         if !self.active {
+            let roll_limit = self.pre_roll_samples + self.onset_samples;
             for &s in samples {
-                if self.pre_roll.len() >= self.pre_roll_samples {
+                while self.pre_roll.len() >= roll_limit {
                     self.pre_roll.pop_front();
                 }
                 self.pre_roll.push_back(s);
             }
 
-            if is_speech {
+            self.onset_samples = if is_speech {
+                self.onset_samples + samples.len()
+            } else {
+                0
+            };
+            // Confirm continuous microphone speech before opening a turn. Pre-roll keeps
+            // the start of the word while the detector rejects short background spikes.
+            let onset_required = match source {
+                AudioSourceKind::Microphone => self.sample_rate as usize * 120 / 1000,
+                AudioSourceKind::Loopback => 1,
+            };
+            if self.onset_samples >= onset_required {
                 self.active = true;
                 self.active_source = source;
                 self.silence_accum_ms = 0;
-                self.samples_since_partial = samples.len();
+                self.voiced_samples = std::mem::take(&mut self.onset_samples);
+                self.samples_since_partial = self.voiced_samples;
                 self.utterance.clear();
                 self.utterance.extend(self.pre_roll.iter().copied());
                 self.pre_roll.clear();
@@ -225,15 +285,20 @@ impl TurnDetector {
 
         self.utterance.extend_from_slice(samples);
         self.samples_since_partial += samples.len();
+        if is_speech {
+            self.voiced_samples += samples.len();
+        }
 
         let total_ms = ((self.utterance.len() as u64 * 1000) / u64::from(self.sample_rate)) as u32;
         if total_ms >= self.max_segment_ms {
-            return self.finalize_internal();
+            return self.finalize_internal(&[]);
         }
 
         if is_speech {
             self.silence_accum_ms = 0;
-            if self.samples_since_partial >= self.partial_interval_samples {
+            if self.samples_since_partial >= self.partial_interval_samples
+                && self.voiced_samples >= self.sample_rate as usize / 10
+            {
                 self.samples_since_partial = 0;
                 return TurnAction::EmitPartial {
                     source: self.active_source,
@@ -245,35 +310,58 @@ impl TurnDetector {
 
         self.silence_accum_ms += frame_ms;
         if self.silence_accum_ms >= self.silence_hangover_ms {
-            return self.finalize_internal();
+            return self.finalize_internal(&[]);
         }
 
         TurnAction::None
     }
 
+    /// Loopback devices may stop delivering packets entirely when playback goes quiet.
+    pub fn finish_after_packet_gap(
+        &mut self,
+        gap: Duration,
+        remaining_pcm: &[f32],
+    ) -> (bool, TurnAction) {
+        let remaining_ms = self
+            .silence_hangover_ms
+            .saturating_sub(self.silence_accum_ms);
+        if gap >= Duration::from_millis(u64::from(remaining_ms)) {
+            let action = self.drain_with_tail(remaining_pcm);
+            self.pre_roll.clear();
+            self.onset_samples = 0;
+            return (true, action);
+        }
+        (false, TurnAction::None)
+    }
+
     /// Drains any active buffered speech immediately (called on manual stop / hotkey trigger).
-    pub fn drain(&mut self) -> TurnAction {
+    pub fn drain_with_tail(&mut self, remaining_pcm: &[f32]) -> TurnAction {
         if !self.active {
             return TurnAction::None;
         }
-        self.finalize_internal()
+        self.finalize_internal(remaining_pcm)
     }
 
-    fn finalize_internal(&mut self) -> TurnAction {
-        let total_ms = ((self.utterance.len() as u64 * 1000) / u64::from(self.sample_rate)) as u32;
+    fn finalize_internal(&mut self, remaining_pcm: &[f32]) -> TurnAction {
+        let total_samples = self.utterance.len() + remaining_pcm.len();
+        let total_ms = ((total_samples as u64 * 1000) / u64::from(self.sample_rate)) as u32;
         let mut out = std::mem::take(&mut self.utterance);
         // Wait for the configured pause, but keep only its first 450ms in
         // the recognition input to preserve quiet endings without long silence.
         let trim_ms = self.silence_accum_ms.saturating_sub(450);
         let trim_samples = self.sample_rate as usize * trim_ms as usize / 1000;
         out.truncate(out.len().saturating_sub(trim_samples));
+        out.extend_from_slice(remaining_pcm);
         let source = self.active_source;
+        let voiced_samples = std::mem::take(&mut self.voiced_samples);
         self.active = false;
         self.silence_accum_ms = 0;
         self.samples_since_partial = 0;
         self.pre_roll.clear();
 
-        if total_ms < self.min_speech_ms || out.is_empty() {
+        // A click followed by silence can fill the buffer but cannot make a question.
+        let min_voiced_samples = self.sample_rate as usize / 10;
+        if total_ms < self.min_speech_ms || voiced_samples < min_voiced_samples || out.is_empty() {
             return TurnAction::None;
         }
         TurnAction::FinalizeTurn {
@@ -338,10 +426,12 @@ mod tests {
         for _ in 0..5 {
             let _ = detector.push_frame(AudioSourceKind::Microphone, &chunk_100ms, 0.9);
         }
-        match detector.drain() {
+        let tail = frame(321, 0.12);
+        match detector.drain_with_tail(&tail) {
             TurnAction::FinalizeTurn { source, samples } => {
                 assert_eq!(source, AudioSourceKind::Microphone);
-                assert!(samples.len() >= 1600 * 4);
+                assert_eq!(samples.len(), 1600 * 5 + tail.len());
+                assert!(samples.ends_with(&tail));
             }
             other => panic!("expected FinalizeTurn, got {other:?}"),
         }
@@ -354,6 +444,21 @@ mod tests {
         assert!(!is_whisper_hallucination(
             "How does a B-tree handle page splits?"
         ));
+    }
+
+    #[test]
+    fn brief_spike_followed_by_silence_does_not_become_a_transcript() {
+        let mut detector = TurnDetector::new(16_000, 400);
+        let noise = frame(512, 0.2);
+        let silence = frame(512, 0.0);
+        let source = AudioSourceKind::Microphone;
+        for _ in 0..3 {
+            assert_eq!(detector.push_frame(source, &noise, 0.9), TurnAction::None);
+        }
+        for _ in 0..14 {
+            assert_eq!(detector.push_frame(source, &silence, 0.0), TurnAction::None);
+        }
+        assert_eq!(detector.drain_with_tail(&[]), TurnAction::None);
     }
 
     #[test]
@@ -371,7 +476,7 @@ mod tests {
                 TurnAction::FinalizeTurn { .. }
             ));
         }
-        let TurnAction::FinalizeTurn { samples, .. } = detector.drain() else {
+        let TurnAction::FinalizeTurn { samples, .. } = detector.drain_with_tail(&[]) else {
             panic!("microphone turn was lost");
         };
         assert_eq!(&samples[..onset.len() * 7], onset.repeat(7));

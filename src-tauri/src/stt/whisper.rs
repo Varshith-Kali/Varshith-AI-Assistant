@@ -182,6 +182,7 @@ impl WhisperEngine {
         language: &str,
         samples_16khz: &[f32],
         is_final: bool,
+        vocabulary: &str,
     ) -> Result<String, String> {
         if samples_16khz.is_empty() {
             return Ok(String::new());
@@ -231,6 +232,11 @@ impl WhisperEngine {
         } else {
             SamplingStrategy::Greedy { best_of: 1 }
         };
+        let prompt_tokens = if vocabulary.is_empty() {
+            Vec::new()
+        } else {
+            active.ctx.tokenize(vocabulary, 224).unwrap_or_default()
+        };
         let mut params = FullParams::new(strategy);
         let threads = std::thread::available_parallelism()
             .map(|n| n.get().clamp(2, 8) as i32)
@@ -249,6 +255,9 @@ impl WhisperEngine {
         // whisper.cpp detect the language and then transcribe.
         params.set_detect_language(false);
         params.set_language(language.as_deref());
+        if !prompt_tokens.is_empty() {
+            params.set_tokens(&prompt_tokens);
+        }
 
         state
             .full(params, samples_16khz)
@@ -256,6 +265,11 @@ impl WhisperEngine {
 
         let mut out = String::new();
         for seg in state.as_iter() {
+            // A decoder can confidently spell text even when its acoustic pass strongly
+            // identifies the segment as silence. Vocabulary hints can amplify that effect.
+            if seg.no_speech_probability() >= 0.75 {
+                continue;
+            }
             if let Ok(text) = seg.to_str() {
                 let piece = text.trim();
                 if !piece.is_empty() {

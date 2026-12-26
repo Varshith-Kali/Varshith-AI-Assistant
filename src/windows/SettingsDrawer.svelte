@@ -751,6 +751,41 @@
             {/if}
           </div>
 
+          {#if draft.sttEngine === 'local_whisper' || draft.sttEngine === 'groq_whisper'}
+            <div class="space-y-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <label for="speech-vocabulary" class="font-medium">Speech vocabulary</label>
+                {#if draft.whisperLanguage === 'en' && !draft.voiceVocabulary}
+                  <button
+                    type="button"
+                    class="rounded px-1.5 py-0.5 text-[11px] text-emerald-300 hover:bg-emerald-500/10"
+                    onclick={() => {
+                      const next = clonePlain(draft);
+                      next.voiceVocabulary = 'agentic AI, generative AI, LLM, RAG, prompt injection, retrieval-augmented generation';
+                      commit(next);
+                    }}
+                  >Use AI terms</button>
+                {/if}
+              </div>
+              <input
+                id="speech-vocabulary"
+                type="text"
+                value={draft.voiceVocabulary}
+                maxlength="160"
+                placeholder="Names, acronyms, and technical terms"
+                onchange={(event) => {
+                  const next = clonePlain(draft);
+                  next.voiceVocabulary = event.currentTarget.value.trim();
+                  commit(next);
+                }}
+                class="w-full rounded-md border border-white/10 bg-black/20 px-2.5 py-1.5 text-xs text-slate-100"
+              />
+              <span class="block text-[11px] text-slate-400">
+                Separate terms with commas.{draft.sttEngine === 'groq_whisper' ? ' Groq receives these hints with the audio.' : ''}
+              </span>
+            </div>
+          {/if}
+
           <div class="space-y-1.5">
             <div class="flex items-center justify-between">
               <div>

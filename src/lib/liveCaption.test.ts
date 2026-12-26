@@ -8,7 +8,7 @@ import type { TranscriptLine } from './types';
 const LONG_TEXT =
   'Given an array of integers and a target, return the indices of the two numbers that add up to the target';
 
-function captionFor(line: TranscriptLine): { caption: HTMLElement; cleanup: () => void } {
+function captionFor(line: TranscriptLine, onSolveTranscript = vi.fn()) {
   const target = document.createElement('div');
   document.body.appendChild(target);
   const instance = mount(AnswerDeck, {
@@ -21,7 +21,7 @@ function captionFor(line: TranscriptLine): { caption: HTMLElement; cleanup: () =
       listening: true,
       onChangeIndex: vi.fn(),
       onSubmitFollowUp: vi.fn(),
-      onSolveTranscript: vi.fn(),
+      onSolveTranscript,
       onCopyText: vi.fn(),
       onAutoTypeText: vi.fn(),
       onClearHistory: vi.fn(),
@@ -33,6 +33,7 @@ function captionFor(line: TranscriptLine): { caption: HTMLElement; cleanup: () =
   const text = target.querySelector('bdi');
   expect(text?.textContent).toBe(line.text);
   return {
+    target,
     caption: text?.parentElement as HTMLElement,
     cleanup: () => {
       unmount(instance);
@@ -65,6 +66,30 @@ describe('AnswerDeck live caption', () => {
     });
     expect(caption.style.direction).toBe('');
     expect(caption.title).toBe(LONG_TEXT);
+    cleanup();
+  });
+
+  it('sends the corrected question when the user edits a final transcript', () => {
+    const solve = vi.fn();
+    const { target, cleanup } = captionFor({
+      id: 'turn-2',
+      speaker: 'interviewer',
+      text: 'How does a Gentic AI work?',
+      timestamp: 1,
+      isFinal: true,
+    }, solve);
+    const edit = target.querySelector<HTMLButtonElement>('button[title="Edit transcript before answering"]');
+    expect(edit).not.toBeNull();
+    flushSync(() => edit?.click());
+    const input = target.querySelector<HTMLInputElement>('input[aria-label="Edit voice transcript"]')!;
+    expect(input?.value).toBe('How does a Gentic AI work?');
+    flushSync(() => {
+      input.value = 'How does agentic AI work?';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(solve).not.toHaveBeenCalled();
+    flushSync(() => input.form?.dispatchEvent(new Event('submit', { cancelable: true })));
+    expect(solve).toHaveBeenCalledExactlyOnceWith('How does agentic AI work?');
     cleanup();
   });
 });

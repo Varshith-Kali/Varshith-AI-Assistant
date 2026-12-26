@@ -134,21 +134,33 @@ fn supervise_capture(
     mut capture: impl FnMut(&mut Option<Instant>) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut first_failure = None;
+    let mut had_stream = false;
+    let mut reported_outage = false;
     while !stop.load(Ordering::Acquire) {
         let mut stream_started = None;
-        match capture(&mut stream_started) {
+        let result = capture(&mut stream_started);
+        had_stream |= stream_started.is_some();
+        match result {
             // A clean exit is either an endpoint change or the user stopping.
-            Ok(()) => first_failure = None,
+            Ok(()) => {
+                first_failure = None;
+                reported_outage = false;
+            }
             Err(err) => {
                 let now = Instant::now();
                 if stream_started.is_some_and(|time| time.elapsed() >= ENDPOINT_CHECK_INTERVAL) {
                     first_failure = None;
+                    reported_outage = false;
                 }
                 let since = *first_failure.get_or_insert(now);
                 if now.duration_since(since) >= recovery_window {
-                    return Err(format!(
-                        "could not reconnect to the default audio device: {err}"
-                    ));
+                    if !had_stream {
+                        return Err(format!("could not open the default audio device: {err}"));
+                    }
+                    if !reported_outage {
+                        warn!(error = %err, "WASAPI endpoint unavailable; continuing to reconnect");
+                        reported_outage = true;
+                    }
                 }
                 thread::sleep(RETRY_INTERVAL);
             }
@@ -375,6 +387,30 @@ mod tests {
         let error = supervise_capture(&stop, Duration::ZERO, |_| Err("no output device".into()))
             .expect_err("the application must still report a device that never recovers");
         assert!(error.contains("no output device"));
+    }
+
+    #[test]
+    fn an_established_listener_recovers_after_its_initial_retry_window() {
+        let stop = AtomicBool::new(false);
+        let mut attempts = 0;
+        supervise_capture(&stop, Duration::ZERO, |started| {
+            attempts += 1;
+            match attempts {
+                1 => {
+                    *started = Some(Instant::now());
+                    Err("device disconnected".into())
+                }
+                2 => Err("no default device yet".into()),
+                3 => {
+                    *started = Some(Instant::now());
+                    stop.store(true, Ordering::Release);
+                    Ok(())
+                }
+                _ => panic!("capture restarted after Stop"),
+            }
+        })
+        .expect("capture should resume without toggling the listener");
+        assert_eq!(attempts, 3);
     }
 
     #[test]

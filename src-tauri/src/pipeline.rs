@@ -13,7 +13,9 @@ use crate::skills::loader::{
 };
 use crate::skills::profile::CandidateProfile;
 use crate::stt::cloud_stt;
-use crate::stt::vad::{AdaptiveRmsVad, SileroVadGgml, TurnAction, TurnDetector, VadScorer};
+use crate::stt::vad::{
+    AdaptiveRmsVad, SileroVadGgml, TurnAction, TurnDetector, VadScorer, lift_quiet_mic,
+};
 use crate::stt::whisper::{WhisperEngine, model_metadata};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -21,6 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 use tracing::warn;
 
 use crate::platform::capture_common::{encode_frame_jpeg, frame_fingerprint};
@@ -389,88 +392,54 @@ impl PipelineRuntime {
             let http = self.http_client.clone();
             let silero_path = self.models_dir.join("ggml-silero-v5.1.2.bin");
             let task = tauri::async_runtime::spawn(async move {
-                let load_scorer = || -> Box<dyn VadScorer> {
-                    match SileroVadGgml::try_load(&silero_path) {
+                let load_scorer = |source| -> Box<dyn VadScorer> {
+                    match SileroVadGgml::try_load(&silero_path, source) {
                         Ok(vad) => Box::new(vad),
                         Err(_) => Box::new(AdaptiveRmsVad::default()),
                     }
                 };
                 // Keep independent VAD and TurnDetector state per channel so Dual mode never mixes sources.
-                let mut mic = VoiceChannel::new(load_scorer(), settings.vad_silence_ms);
-                let mut loopback = VoiceChannel::new(load_scorer(), settings.vad_silence_ms);
+                let mut mic = VoiceChannel::new(
+                    load_scorer(AudioSourceKind::Microphone),
+                    settings.vad_silence_ms,
+                );
+                let mut loopback = VoiceChannel::new(
+                    load_scorer(AudioSourceKind::Loopback),
+                    settings.vad_silence_ms,
+                );
                 let mut last_err_emit = std::time::Instant::now()
                     .checked_sub(std::time::Duration::from_secs(10))
                     .unwrap_or_else(std::time::Instant::now);
                 let mut drained_turns: Vec<(AudioSourceKind, Vec<f32>)> = Vec::new();
+                let mut packet_gap_tick =
+                    tokio::time::interval(std::time::Duration::from_millis(100));
+                packet_gap_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                let mut errors_open = true;
 
                 loop {
-                    tokio::select! {
+                    let actions = tokio::select! {
                         maybe_chunk = rx.recv() => {
                             let Some(chunk) = maybe_chunk else { break; };
                             let channel = match chunk.source {
                                 AudioSourceKind::Microphone => &mut mic,
                                 AudioSourceKind::Loopback => &mut loopback,
                             };
-                            for action in channel.push(chunk.source, &chunk.samples) {
-                                match action {
-                                    TurnAction::None => {}
-                                    TurnAction::EmitPartial { source, samples } => {
-                                        // A caption re-reads the whole utterance and blocks this loop.
-                                        // Skip it while older audio waits, so captions never make
-                                        // the worker fall further behind; final turns always run.
-                                        // With live captions off there are none at all.
-                                        if !settings.live_captions
-                                            || caption_backlog_too_long(rx.len(), chunk.samples.len())
-                                        {
-                                            continue;
-                                        }
-                                        let turn_seq = NEXT_TRANSCRIPT_TURN.load(Ordering::Acquire);
-                                        match transcribe_turn(&whisper, &http, &settings, source, false, samples).await {
-                                            Ok(text) if !text.is_empty() => {
-                                                events.transcript(
-                                                    TranscriptEventPayload {
-                                                        id: format!("live-{turn_seq}"),
-                                                        speaker: speaker_label(source),
-                                                        text,
-                                                        is_final: false,
-                                                        timestamp: now_ms(),
-                                                    },
-                                                );
-                                            }
-                                            Err(err) => {
-                                                warn!(error = %err, "partial transcription warning");
-                                            }
-                                            _ => {}
-                                        }
-                                    }
-                                    TurnAction::FinalizeTurn { source, samples } => {
-                                        let turn_seq = NEXT_TRANSCRIPT_TURN.fetch_add(1, Ordering::AcqRel) + 1;
-                                        match transcribe_turn(&whisper, &http, &settings, source, true, samples).await {
-                                            Ok(text) if !text.is_empty() => {
-                                                events.transcript(
-                                                    TranscriptEventPayload {
-                                                        id: format!("turn-{turn_seq}"),
-                                                        speaker: speaker_label(source),
-                                                        text,
-                                                        is_final: true,
-                                                        timestamp: now_ms(),
-                                                    },
-                                                );
-                                            }
-                                            Err(err) => {
-                                                warn!(error = %err, "final transcription failed");
-                                                if last_err_emit.elapsed().as_secs() >= 5 {
-                                                    last_err_emit = std::time::Instant::now();
-                                                    events.emit("hud:audio-error", &err);
-                                                }
-                                            }
-                                            _ => {}
-                                        }
-                                    }
-                                }
+                            let mut actions = channel.push(chunk.source, &chunk.samples);
+                            if !settings.live_captions || caption_backlog_too_long(rx.len(), chunk.samples.len()) {
+                                actions.retain(|action| !matches!(action, TurnAction::EmitPartial { .. }));
                             }
+                            actions
                         }
-                        maybe_err = err_rx.recv() => {
+                        _ = packet_gap_tick.tick() => {
+                            // Let queued packets reach VAD before treating a device as quiet.
+                            if !rx.is_empty() { continue; }
+                            let now = Instant::now();
+                            [mic.finish_if_idle(now), loopback.finish_if_idle(now)]
+                                .into_iter()
+                                .filter(|action| !matches!(action, TurnAction::None))
+                                .collect()
+                        }
+                        maybe_err = err_rx.recv(), if errors_open => {
                             if let Some((src, err)) = maybe_err {
                                 active_channels = active_channels.saturating_sub(1);
                                 let label = match src {
@@ -482,7 +451,10 @@ impl PipelineRuntime {
                                     events.emit("hud:listening-changed", false);
                                     break;
                                 }
+                            } else {
+                                errors_open = false;
                             }
+                            continue;
                         }
                         _ = &mut stop_rx => {
                             // Feed the audio still queued without blocking, and keep every turn
@@ -490,6 +462,44 @@ impl PipelineRuntime {
                             let queued = std::iter::from_fn(|| rx.try_recv().ok());
                             drained_turns = drain_queued_audio(queued, &mut mic, &mut loopback);
                             break;
+                        }
+                    };
+
+                    for action in actions {
+                        let (source, samples, turn_seq, is_final) = match action {
+                            TurnAction::None => continue,
+                            TurnAction::EmitPartial { source, samples } => (
+                                source,
+                                samples,
+                                NEXT_TRANSCRIPT_TURN.load(Ordering::Acquire),
+                                false,
+                            ),
+                            TurnAction::FinalizeTurn { source, samples } => {
+                                let seq = NEXT_TRANSCRIPT_TURN.fetch_add(1, Ordering::AcqRel) + 1;
+                                (source, samples, seq, true)
+                            }
+                        };
+                        match transcribe_turn(&whisper, &http, &settings, source, is_final, samples)
+                            .await
+                        {
+                            Ok(text) if !text.is_empty() => {
+                                let prefix = if is_final { "turn" } else { "live" };
+                                events.transcript(TranscriptEventPayload {
+                                    id: format!("{prefix}-{turn_seq}"),
+                                    speaker: speaker_label(source),
+                                    text,
+                                    is_final,
+                                    timestamp: now_ms(),
+                                });
+                            }
+                            Err(err) => {
+                                warn!(error = %err, is_final, "voice transcription failed");
+                                if is_final && last_err_emit.elapsed().as_secs() >= 5 {
+                                    last_err_emit = std::time::Instant::now();
+                                    events.emit("hud:audio-error", &err);
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -543,7 +553,7 @@ impl PipelineRuntime {
                 let _ = worker.capture.stop();
             }
             if let Some(stop_tx) = worker.stop_tx.take() {
-                // Signal worker to drain buffered speech via TurnDetector::drain() and exit cleanly.
+                // Signal the worker to drain buffered speech and exit cleanly.
                 let _ = stop_tx.send(());
                 let handle = worker.task;
                 let abort = handle.inner().abort_handle();
@@ -908,16 +918,18 @@ async fn transcribe_turn(
     }
     match settings.stt_engine {
         SttEngineMode::LocalWhisper => {
+            let vocabulary = whisper_vocabulary(&settings.voice_vocabulary);
             let engine = Arc::clone(whisper);
             let model_id = settings.whisper_model;
             let lang = settings.whisper_language.clone();
             tokio::task::spawn_blocking(move || {
-                engine.transcribe_pcm(model_id, &lang, &samples, is_final)
+                engine.transcribe_pcm(model_id, &lang, &samples, is_final, &vocabulary)
             })
             .await
             .map_err(|e| format!("whisper task join error: {e}"))?
         }
         SttEngineMode::GroqWhisper => {
+            let vocabulary = whisper_vocabulary(&settings.voice_vocabulary);
             let key = secrets::load_api_key("groq")
                 .ok_or_else(|| "Missing Groq API key in OS credential storage".to_string())?;
             cloud_stt::transcribe_cloud(
@@ -927,6 +939,7 @@ async fn transcribe_turn(
                 None,
                 &settings.whisper_language,
                 &samples,
+                &vocabulary,
             )
             .await
         }
@@ -940,6 +953,7 @@ async fn transcribe_turn(
                 None,
                 &settings.whisper_language,
                 &samples,
+                "",
             )
             .await
         }
@@ -954,6 +968,7 @@ async fn transcribe_turn(
                 region.as_deref(),
                 &settings.whisper_language,
                 &samples,
+                "",
             )
             .await
         }
@@ -964,17 +979,29 @@ async fn transcribe_turn(
     }
 }
 
-fn lift_quiet_mic(samples: &mut [f32]) {
-    let peak = samples
-        .iter()
-        .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
-    // Raise quiet speech conservatively, preserving relative levels and headroom.
-    if (0.005..0.18).contains(&peak) {
-        let gain = (0.18 / peak).min(3.0);
-        for sample in samples {
-            *sample *= gain;
+fn whisper_vocabulary(custom: &str) -> String {
+    let mut terms: Vec<String> = Vec::new();
+    let mut bytes = 0;
+    for raw in custom.split([',', '\n', ';']) {
+        if raw.len() > 160 {
+            continue;
         }
+        let term = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        if term.is_empty()
+            || term.len() > 64
+            || term.contains(char::is_control)
+            || terms.iter().any(|known| known.eq_ignore_ascii_case(&term))
+        {
+            continue;
+        }
+        let cost = term.len() + usize::from(!terms.is_empty()) * 2;
+        if bytes + cost > 160 {
+            break;
+        }
+        bytes += cost;
+        terms.push(term);
     }
+    terms.join(", ")
 }
 
 /// VAD frame size in samples (32 ms at 16 kHz).
@@ -995,6 +1022,7 @@ struct VoiceChannel {
     buf: Vec<f32>,
     scorer: Box<dyn VadScorer>,
     detector: TurnDetector,
+    last_packet: Option<Instant>,
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -1004,11 +1032,16 @@ impl VoiceChannel {
             buf: Vec::with_capacity(1024),
             scorer,
             detector: TurnDetector::new(16_000, vad_silence_ms),
+            last_packet: None,
         }
     }
 
     /// Feeds samples through the VAD in full frames and returns the turn actions they cause.
     fn push(&mut self, source: AudioSourceKind, samples: &[f32]) -> Vec<TurnAction> {
+        if samples.is_empty() {
+            return Vec::new();
+        }
+        self.last_packet = Some(Instant::now());
         self.buf.extend_from_slice(samples);
         let mut actions = Vec::new();
         while self.buf.len() >= VAD_FRAME_SAMPLES {
@@ -1021,10 +1054,25 @@ impl VoiceChannel {
         }
         actions
     }
+
+    fn finish_if_idle(&mut self, now: Instant) -> TurnAction {
+        let Some(last_packet) = self.last_packet else {
+            return TurnAction::None;
+        };
+        let (expired, action) = self
+            .detector
+            .finish_after_packet_gap(now - last_packet, &self.buf);
+        if expired {
+            self.last_packet = None;
+            self.buf.clear();
+            self.scorer.reset();
+        }
+        action
+    }
 }
 
 /// Stop drain: feeds the audio still queued and returns every turn that ends inside it. The
-/// old drain dropped these turns, and the detector reset then hid them from `drain()` too.
+/// old drain dropped these turns, and the detector reset then hid them from the final flush.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn drain_queued_audio(
     queued: impl IntoIterator<Item = AudioChunk>,
@@ -1054,10 +1102,12 @@ fn flush_open_turns(
 ) -> Vec<(AudioSourceKind, Vec<f32>)> {
     [mic, loopback]
         .into_iter()
-        .filter_map(|channel| match channel.detector.drain() {
-            TurnAction::FinalizeTurn { source, samples } => Some((source, samples)),
-            _ => None,
-        })
+        .filter_map(
+            |channel| match channel.detector.drain_with_tail(&channel.buf) {
+                TurnAction::FinalizeTurn { source, samples } => Some((source, samples)),
+                _ => None,
+            },
+        )
         .collect()
 }
 
@@ -1107,6 +1157,15 @@ mod tests {
         assert_eq!(loud, [0.7, -0.7]);
     }
 
+    #[test]
+    fn speech_vocabulary_normalizes_terms_and_ignores_invalid_entries() {
+        let custom = " agentic  AI; RAG\nAGENTIC AI, nul\0byte, cœur ";
+        assert_eq!(whisper_vocabulary(custom), "agentic AI, RAG, cœur");
+        assert_eq!(whisper_vocabulary(""), "");
+        let three_long_terms = ["a".repeat(60), "é".repeat(30), "b".repeat(60)].join(",");
+        assert_eq!(whisper_vocabulary(&three_long_terms).len(), 122);
+    }
+
     fn chunk(source: AudioSourceKind, ms: usize, amplitude: f32) -> AudioChunk {
         AudioChunk {
             source,
@@ -1144,6 +1203,42 @@ mod tests {
         assert_eq!(
             sources,
             [AudioSourceKind::Microphone, AudioSourceKind::Loopback]
+        );
+    }
+
+    #[test]
+    fn packetless_pause_finishes_one_question_and_accepts_the_next() {
+        use std::time::Duration;
+
+        let mut voice = channel();
+        let first = chunk(AudioSourceKind::Loopback, 960, 0.3);
+        voice.push(first.source, &first.samples);
+        let last_packet = voice.last_packet.unwrap();
+        assert_eq!(
+            voice.finish_if_idle(last_packet + Duration::from_millis(1799)),
+            TurnAction::None
+        );
+        assert_eq!(
+            voice.finish_if_idle(last_packet + Duration::from_millis(1800)),
+            TurnAction::FinalizeTurn {
+                source: first.source,
+                samples: first.samples,
+            }
+        );
+        assert_eq!(
+            voice.finish_if_idle(last_packet + Duration::from_secs(300)),
+            TurnAction::None
+        );
+
+        let next = chunk(AudioSourceKind::Loopback, 650, 0.4);
+        voice.push(next.source, &next.samples);
+        let last_packet = voice.last_packet.unwrap();
+        assert_eq!(
+            voice.finish_if_idle(last_packet + Duration::from_millis(1800)),
+            TurnAction::FinalizeTurn {
+                source: next.source,
+                samples: next.samples,
+            }
         );
     }
 

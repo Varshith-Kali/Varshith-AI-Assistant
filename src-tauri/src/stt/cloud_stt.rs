@@ -112,6 +112,7 @@ pub async fn transcribe_cloud(
     azure_region: Option<&str>,
     language: &str,
     samples_16khz: &[f32],
+    vocabulary: &str,
 ) -> Result<String, String> {
     if samples_16khz.is_empty() {
         return Ok(String::new());
@@ -129,6 +130,9 @@ pub async fn transcribe_cloud(
                 .part("file", file_part);
             if !language.is_empty() && language != "auto" {
                 form = form.text("language", language.to_string());
+            }
+            if !vocabulary.is_empty() {
+                form = form.text("prompt", vocabulary.to_owned());
             }
             let res = client
                 .post("https://api.groq.com/openai/v1/audio/transcriptions")

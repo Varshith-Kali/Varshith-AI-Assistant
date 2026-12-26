@@ -311,6 +311,7 @@ export interface AppSettings {
   /** Live API model for the Gemini Live voice engine. */
   geminiLiveModel: string;
   whisperLanguage: string;
+  voiceVocabulary: string;
   vadSilenceMs: number;
   liveCaptions: boolean;
   ocrPreferTextFastPath: boolean;

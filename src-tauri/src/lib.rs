@@ -421,7 +421,7 @@ fn restart_listener_with(app: &AppHandle, state: &AppState, next: &AppSettings) 
         .pipeline
         .start_listening(app.clone(), next.clone(), session_id)
     {
-        Ok(()) => info!("live audio listening restarted with new voice settings"),
+        Ok(()) => info!("live audio listening rebound to current chat and voice settings"),
         Err(err) => {
             warn!(error = %err, "voice listener restart failed");
             let _ = state.pipeline.stop_listening();
@@ -715,6 +715,16 @@ fn switch_active_chat_history(state: &AppState, store: &ChatStore) {
     state.pipeline.reset_watch_baseline();
 }
 
+fn rebind_chat_listener(app: &AppHandle, state: &AppState) {
+    if !state.pipeline.is_listening() {
+        return;
+    }
+    let Ok(settings) = state.settings.lock().map(|settings| settings.clone()) else {
+        return;
+    };
+    restart_listener_with(app, state, &settings);
+}
+
 #[tauri::command]
 fn create_chat_session(app: AppHandle, state: State<AppState>) -> Result<ChatStore, String> {
     let snapshot = {
@@ -730,6 +740,7 @@ fn create_chat_session(app: AppHandle, state: State<AppState>) -> Result<ChatSto
         let _ = app.emit("hud:chats-updated", &*guard);
         guard.clone()
     };
+    rebind_chat_listener(&app, &state);
     info!(session_id = %snapshot.active_session_id, "created new chat session");
     Ok(snapshot)
 }
@@ -740,19 +751,23 @@ fn select_chat_session(
     state: State<AppState>,
     session_id: String,
 ) -> Result<ChatStore, String> {
-    let snapshot = {
+    let (snapshot, active_changed) = {
         let mut guard = state
             .chats
             .lock()
             .map_err(|_| "chats lock poisoned".to_string())?;
         let mut next = guard.clone();
         next.select_session(&session_id)?;
+        let active_changed = next.active_session_id != guard.active_session_id;
         save_chats(&app, &next)?;
         *guard = next;
         switch_active_chat_history(&state, &guard);
         let _ = app.emit("hud:chats-updated", &*guard);
-        guard.clone()
+        (guard.clone(), active_changed)
     };
+    if active_changed {
+        rebind_chat_listener(&app, &state);
+    }
     Ok(snapshot)
 }
 
@@ -762,13 +777,14 @@ fn delete_chat_session(
     state: State<AppState>,
     session_id: String,
 ) -> Result<ChatStore, String> {
-    let snapshot = {
+    let (snapshot, active_changed) = {
         let mut guard = state
             .chats
             .lock()
             .map_err(|_| "chats lock poisoned".to_string())?;
         let mut next = guard.clone();
         next.delete_session(&session_id)?;
+        let active_changed = next.active_session_id != guard.active_session_id;
         save_chats(&app, &next)?;
         *guard = next;
         if let Ok(mut active) = state.active_answers.lock() {
@@ -776,8 +792,11 @@ fn delete_chat_session(
         }
         switch_active_chat_history(&state, &guard);
         let _ = app.emit("hud:chats-updated", &*guard);
-        guard.clone()
+        (guard.clone(), active_changed)
     };
+    if active_changed {
+        rebind_chat_listener(&app, &state);
+    }
     info!(deleted = %session_id, active = %snapshot.active_session_id, "deleted chat session");
     Ok(snapshot)
 }
@@ -2126,14 +2145,17 @@ pub fn run() {
                 tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
                 let _ = st.updater.check_for_update(&startup_handle, true).await;
             });
-            let whisper_idle = Arc::clone(&app.state::<AppState>().pipeline.whisper);
+            let whisper_idle_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 interval.tick().await;
                 loop {
                     interval.tick().await;
-                    whisper_idle.unload_if_idle();
+                    let state = whisper_idle_handle.state::<AppState>();
+                    if !state.pipeline.is_listening() {
+                        state.pipeline.whisper.unload_if_idle();
+                    }
                 }
             });
             info!("OpenCluely V2 HUD & Native Core active");

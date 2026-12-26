@@ -50,6 +50,7 @@ export const defaultSettings: AppSettings = {
   whisperModel: 'small.q5_0',
   geminiLiveModel: 'gemini-3.5-transcribe-live',
   whisperLanguage: 'en',
+  voiceVocabulary: '',
   vadSilenceMs: 1800,
   liveCaptions: true,
   ocrPreferTextFastPath: true,

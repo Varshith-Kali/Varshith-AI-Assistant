@@ -82,6 +82,8 @@ pub struct AppSettings {
     #[serde(default = "default_gemini_live_model")]
     pub gemini_live_model: String,
     pub whisper_language: String,
+    #[serde(default)]
+    pub voice_vocabulary: String,
     pub vad_silence_ms: u32,
     /// Transcribe speech while it is spoken, for live captions. Off: each utterance is
     /// transcribed once, when it ends, which costs the speech engine (and GPU) far less.
@@ -120,6 +122,7 @@ impl AppSettings {
             || self.whisper_model != other.whisper_model
             || self.gemini_live_model != other.gemini_live_model
             || self.whisper_language != other.whisper_language
+            || self.voice_vocabulary != other.voice_vocabulary
             || self.audio_source_mode != other.audio_source_mode
             || self.vad_silence_ms != other.vad_silence_ms
             || self.live_captions != other.live_captions
@@ -136,6 +139,7 @@ impl Default for AppSettings {
             whisper_model: WhisperModelId::SmallQ5,
             gemini_live_model: default_gemini_live_model(),
             whisper_language: "en".to_string(),
+            voice_vocabulary: String::new(),
             vad_silence_ms: 1800,
             live_captions: true,
             ocr_prefer_text_fast_path: true,
@@ -325,11 +329,12 @@ mod tests {
     #[test]
     fn listener_restarts_only_for_voice_settings() {
         let base = AppSettings::default();
-        let voice_changes: [fn(&mut AppSettings); 7] = [
+        let voice_changes: [fn(&mut AppSettings); 8] = [
             |s| s.stt_engine = SttEngineMode::GroqWhisper,
             |s| s.whisper_model = WhisperModelId::BaseEnQ5,
             |s| s.gemini_live_model = "gemini-transcribe-live-1".to_string(),
             |s| s.whisper_language = "hi".to_string(),
+            |s| s.voice_vocabulary = "agentic AI".to_string(),
             |s| s.audio_source_mode = AudioSourceMode::Mic,
             |s| s.vad_silence_ms = 900,
             |s| s.live_captions = false,

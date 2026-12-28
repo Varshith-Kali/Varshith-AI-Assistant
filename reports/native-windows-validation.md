@@ -70,6 +70,12 @@ The local README now describes capture exclusion and updater support within thes
 
 The Windows build now overrides legacy or incoming settings that try to turn off capture exclusion. Each window is verified before it is shown, and an affinity failure leaves the window hidden. Native QA verified that an attempt to disable the setting was ignored and that all five OpenCluely windows reported exclusion while visible. Chrome and Edge tab receiver frames showed the test page and zero Answer Deck marker pixels. Comet's tab-share preview excluded the verified visible Answer Deck marker. The local Comet capture showed 126,614 green test pixels and zero magenta pixels. A local GDI desktop screenshot also contained zero marker pixels. The current window and entire-screen browser retests did not show the positive-control pixels. The earlier Chrome receiver results above remain evidence for that prior setup. Windows display affinity covers supported capture APIs. [Microsoft display affinity documentation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity)
 
+### Answer Deck receiver retest
+
+The Windows build at commit `02be376` passed browser-tab, application-window, and full-screen sharing in both Chrome and Microsoft Edge. The test confirmed `WDA_EXCLUDEFROMCAPTURE` on the visible Answer Deck and checked the other end of a local WebRTC connection. All six receiver checks showed the green control and zero magenta Answer Deck pixels. Chrome also passed when the Answer Deck was reopened during an active full-screen share.
+
+The isolated Comet fixture timed out during launch on this build. The Comet tab result above applies to the earlier build. These receiver tests cover the browser and sharing modes named here. Other capture apps and operating systems require separate verification. [Microsoft display affinity documentation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity)
+
 ## Windows Bluetooth audio routing
 
 System Audio follows the Windows default playback endpoint. The audio worker reopens capture when that endpoint changes and retries when Windows temporarily has no usable endpoint. Microphone capture follows the default recording endpoint independently. Choose the system default output in meeting apps that offer a separate audio setting.

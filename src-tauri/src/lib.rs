@@ -59,6 +59,7 @@ pub struct MacosPermissions {
 }
 
 pub struct AppState {
+    settings_tab: Mutex<Option<String>>,
     pub settings: Mutex<AppSettings>,
     pub profile: Mutex<CandidateProfile>,
     pub chats: Mutex<ChatStore>,
@@ -99,6 +100,7 @@ pub struct GitHubRepoStats {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppBootstrapPayload {
+    pub settings_tab: Option<String>,
     pub os: &'static str,
     pub settings: AppSettings,
     pub stealth: StealthStatus,
@@ -154,6 +156,7 @@ fn build_bootstrap_payload(state: &AppState) -> AppBootstrapPayload {
             (def.sessions, def.active_session_id)
         });
     AppBootstrapPayload {
+        settings_tab: state.settings_tab.lock().ok().and_then(|tab| tab.clone()),
         os: std::env::consts::OS,
         settings,
         stealth,
@@ -344,7 +347,7 @@ fn reset_settings_to_defaults(
 }
 
 #[tauri::command]
-fn restart_onboarding(app: AppHandle, state: State<AppState>) -> Result<(), String> {
+async fn restart_onboarding(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let next = {
         let mut guard = state
             .settings
@@ -561,7 +564,7 @@ fn close_answer_deck(app: AppHandle, state: State<AppState>) -> Result<(), Strin
 }
 
 #[tauri::command]
-fn open_snipper(app: AppHandle, state: State<AppState>) -> Result<(), String> {
+async fn open_snipper(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let settings = state.settings.lock().map(|s| s.clone()).unwrap_or_default();
     if let Some(err) = ai_routes_readiness_error(&settings.routes) {
         return Err(err);
@@ -608,13 +611,16 @@ fn toggle_settings_surface(
 }
 
 #[tauri::command]
-fn toggle_settings_window(
+async fn toggle_settings_window(
     app: AppHandle,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     open: Option<bool>,
     tab: Option<String>,
 ) -> Result<(), String> {
     if let Some(target_tab) = tab.filter(|t| !t.trim().is_empty()) {
+        if let Ok(mut tab) = state.settings_tab.lock() {
+            *tab = Some(target_tab.clone());
+        }
         let _ = app.emit_to("settings", "hud:settings-tab", target_tab);
     }
     toggle_settings_surface(&app, &state, open)
@@ -2012,10 +2018,18 @@ fn register_global_shortcuts(app: &AppHandle) {
                     if let Some(err) = ai_routes_readiness_error(&settings.routes) {
                         let _ = app_handle.emit_to("pill", "hud:feature-error", &err);
                     } else {
-                        let _ = state
-                            .coordinator
-                            .open_snipper(app_handle, &settings.stealth);
-                        let _ = app_handle.emit("hud:shortcut-snip", ());
+                        let app = app_handle.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            let state = app.state::<AppState>();
+                            match state.coordinator.open_snipper(&app, &settings.stealth) {
+                                Ok(()) => {
+                                    let _ = app.emit("hud:shortcut-snip", ());
+                                }
+                                Err(err) => {
+                                    let _ = app.emit_to("pill", "hud:feature-error", err);
+                                }
+                            }
+                        });
                     }
                 }
                 "mic_toggle" => {
@@ -2036,7 +2050,13 @@ fn register_global_shortcuts(app: &AppHandle) {
                     let _ = app_handle.emit("hud:focus-followup", ());
                 }
                 "settings" => {
-                    let _ = toggle_settings_surface(app_handle, &state, None);
+                    let app = app_handle.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let state = app.state::<AppState>();
+                        if let Err(err) = toggle_settings_surface(&app, &state, None) {
+                            let _ = app.emit_to("pill", "hud:feature-error", err);
+                        }
+                    });
                 }
                 _ => {}
             }
@@ -2056,7 +2076,6 @@ pub fn run() {
         .unwrap_or_else(|_| "opencluely=info".into());
     tracing_subscriber::registry()
         .with(env_filter)
-        .with(tracing_subscriber::fmt::layer())
         .with(logger::CaptureLogLayer)
         .init();
 
@@ -2093,12 +2112,13 @@ pub fn run() {
                 .path()
                 .app_local_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("OpenCluely"));
-            logger::init_log_file(local_data.join("logs").join("opencluely.log"));
+            logger::set_legacy_log_path(local_data.join("logs").join("opencluely.log"));
             let models_dir = local_data.join("models");
 
             let pipeline = Arc::new(PipelineRuntime::new(models_dir));
             pipeline.set_history(chats.active_history_messages());
             app.manage(AppState {
+                settings_tab: Mutex::new(None),
                 settings: Mutex::new(loaded.clone()),
                 profile: Mutex::new(profile),
                 chats: Mutex::new(chats),
@@ -2114,13 +2134,12 @@ pub fn run() {
                 typer: PlatformKeyTyper::default(),
             });
             // WebViews can invoke the backend while subsequent windows are still being created.
-            for window in app
-                .config()
-                .app
-                .windows
-                .iter()
-                .filter(|window| !window.create)
-            {
+            for window in app.config().app.windows.iter().filter(|window| {
+                !window.create
+                    && window.label != "snipper"
+                    && !(cfg!(windows) && window.label == "settings")
+                    && (window.label != "onboarding" || !loaded.onboarding_completed)
+            }) {
                 tauri::WebviewWindowBuilder::from_config(app.handle(), window)?.build()?;
             }
             match app
@@ -2142,8 +2161,18 @@ pub fn run() {
                 st.coordinator
                     .ensure_startup_surfaces(&startup_handle, &current);
 
-                tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
-                let _ = st.updater.check_for_update(&startup_handle, true).await;
+                if startup_handle
+                    .config()
+                    .plugins
+                    .0
+                    .get("updater")
+                    .and_then(|config| config.get("endpoints"))
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|endpoints| !endpoints.is_empty())
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+                    let _ = st.updater.check_for_update(&startup_handle, true).await;
+                }
             });
             let whisper_idle_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {

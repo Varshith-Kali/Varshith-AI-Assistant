@@ -231,7 +231,6 @@ fn capture_endpoint(
     *stream_started = Some(Instant::now());
     info!(
         ?source,
-        endpoint = device.get_friendlyname().as_deref().unwrap_or("unknown"),
         rate = active_rate,
         channels = active_channels,
         "WASAPI stream started"

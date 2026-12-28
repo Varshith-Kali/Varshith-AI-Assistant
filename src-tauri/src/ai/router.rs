@@ -1,6 +1,6 @@
 use crate::ai::orchestrator::{RoutingDecision, TaskKind, classify_task, plan_route_order};
 use crate::ai::providers::{InferenceRequest, custom_base_url, stream_provider_response};
-use crate::ai::sanitizer::{AnswerPrefix, StreamSanitizer};
+use crate::ai::sanitizer::{AnswerPrefix, FinalAnswer, StreamSanitizer};
 use crate::ai::usage;
 use crate::config::secrets::{load_api_key, redact_sensitive_tokens};
 use crate::config::settings::{LlmProviderId, ProviderRoute};
@@ -227,6 +227,7 @@ where
         let started = Instant::now();
         usage::record_request(p_name);
         let mut sanitizer = StreamSanitizer::default();
+        let mut final_answer = FinalAnswer::default();
         let mut answer_prefix = AnswerPrefix::new(req.mcq);
         let mut emitted_any = false;
         let mut first_token_ms: Option<u64> = None;
@@ -251,7 +252,7 @@ where
                 key.as_deref(),
                 attempt_request,
                 |raw| {
-                    let clean = answer_prefix.push(sanitizer.push(raw));
+                    let clean = answer_prefix.push(final_answer.push(sanitizer.push(raw)));
                     if !clean.is_empty() {
                         emitted_any = true;
                         if first_token_ms.is_none() {
@@ -275,8 +276,15 @@ where
 
         match result {
             Ok(()) => {
-                let mut tail = answer_prefix.push(sanitizer.flush());
+                let mut tail = answer_prefix.push(final_answer.push(sanitizer.flush()));
+                tail.push_str(&answer_prefix.push(final_answer.flush()));
                 tail.push_str(&answer_prefix.flush());
+                if !emitted_any && tail.trim().is_empty() {
+                    let error = "The model did not return a final answer";
+                    usage::record_failure(p_name, error, false);
+                    errors.push(format!("{p_name}: {error}"));
+                    continue;
+                }
                 if req.web_search && !attempt_request.web_search {
                     tail.push_str("\n\n*Web verification unavailable for this answer.*");
                 }
@@ -288,7 +296,9 @@ where
                         model: Some(route.model.clone()),
                         text: Some(tail),
                         error: None,
-                        latency_ms: first_token_ms,
+                        latency_ms: Some(
+                            first_token_ms.unwrap_or_else(|| started.elapsed().as_millis() as u64),
+                        ),
                     });
                 }
                 let elapsed =

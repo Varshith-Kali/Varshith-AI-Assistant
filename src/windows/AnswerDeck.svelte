@@ -28,7 +28,7 @@
   import { renderAssistantMarkdown } from '../lib/markdown';
   import 'katex/dist/katex.min.css';
   import { errorNeedsSettingsAction } from '../lib/readiness';
-  import { stripReasoningTags } from '../lib/sanitizer';
+  import { visibleAnswer } from '../lib/sanitizer';
   import type { AnswerEntry, AppSettings, ChatSession, TranscriptLine, TyperStatusPayload } from '../lib/types';
 
   interface Props {
@@ -148,7 +148,7 @@
     return entries.map((entry) => {
       let cached = markdownCache.get(entry.id);
       if (!cached || cached.content !== entry.content || cached.sidebar !== showCodeSidebar) {
-        const cleanedText = stripReasoningTags(entry.content);
+        const cleanedText = visibleAnswer(entry.content);
         cached = {
           content: entry.content, sidebar: showCodeSidebar, cleanedText,
           rendered: renderAssistantMarkdown(cleanedText, { stripCodeBlocksToSidebar: showCodeSidebar }),

@@ -67,7 +67,8 @@ class Desktop:
         raise TimeoutError(f"WebView2 surface {surface} did not appear")
 
     def wait_for_windows(self):
-        for surface in ("pill", "answer", "snipper", "settings", "onboarding"):
+        # Auxiliary windows are created by the commands that open them.
+        for surface in ("pill", "answer"):
             self.target(surface)
 
     def evaluate(self, expression, surface="pill"):

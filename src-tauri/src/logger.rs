@@ -2,8 +2,7 @@ use crate::config::secrets::redact_sensitive_tokens;
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -14,7 +13,7 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::layer::Context;
 
 const MAX_LOG_ENTRIES: usize = 400;
-const MAX_LOG_FILE_BYTES: u64 = 512 * 1024;
+const MAX_LOG_MESSAGE_CHARS: usize = 2048;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,14 +27,10 @@ pub struct LogEntry {
 
 static LOG_ID_SEQ: AtomicU64 = AtomicU64::new(1);
 static LOG_RING: OnceLock<Mutex<VecDeque<LogEntry>>> = OnceLock::new();
-static LOG_FILE_PATH: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+static LEGACY_LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 
 fn log_ring() -> &'static Mutex<VecDeque<LogEntry>> {
     LOG_RING.get_or_init(|| Mutex::new(VecDeque::with_capacity(MAX_LOG_ENTRIES)))
-}
-
-fn log_file_slot() -> &'static Mutex<Option<PathBuf>> {
-    LOG_FILE_PATH.get_or_init(|| Mutex::new(None))
 }
 
 fn now_ms() -> u64 {
@@ -45,23 +40,21 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Configures persistent log file output inside the local app data directory.
-pub fn init_log_file(path: PathBuf) {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(mut guard) = log_file_slot().lock() {
-        *guard = Some(path);
-    }
+/// Let Clear Logs also erase the diagnostics file written by older versions.
+pub fn set_legacy_log_path(path: PathBuf) {
+    let _ = LEGACY_LOG_PATH.set(path);
 }
 
-/// Appends a sanitized log entry to the in-memory ring buffer and optional log file.
+/// Appends a sanitized log entry to the current session's in-memory ring buffer.
 pub fn record(level: &str, source: &str, message: &str) {
     let trimmed = message.trim();
     if trimmed.is_empty() {
         return;
     }
-    let safe_msg = redact_sensitive_tokens(trimmed);
+    let safe_msg = redact_sensitive_tokens(trimmed)
+        .chars()
+        .take(MAX_LOG_MESSAGE_CHARS)
+        .collect();
     let normalized_level = match level.to_ascii_uppercase().as_str() {
         "ERROR" => "ERROR",
         "WARN" | "WARNING" => "WARN",
@@ -73,32 +66,15 @@ pub fn record(level: &str, source: &str, message: &str) {
         id: LOG_ID_SEQ.fetch_add(1, Ordering::Relaxed),
         timestamp_ms: now_ms(),
         level: normalized_level.to_string(),
-        source: source.to_string(),
-        message: safe_msg.clone(),
+        source: redact_sensitive_tokens(source).chars().take(128).collect(),
+        message: safe_msg,
     };
 
     if let Ok(mut ring) = log_ring().lock() {
         while ring.len() >= MAX_LOG_ENTRIES {
             ring.pop_front();
         }
-        ring.push_back(entry.clone());
-    }
-
-    if let Ok(file_guard) = log_file_slot().lock()
-        && let Some(path) = file_guard.as_ref()
-    {
-        if let Ok(meta) = fs::metadata(path)
-            && meta.len() > MAX_LOG_FILE_BYTES
-        {
-            let _ = fs::write(path, b"");
-        }
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
-            let _ = writeln!(
-                f,
-                "[{}] [{}] [{}] {}",
-                entry.timestamp_ms, entry.level, entry.source, safe_msg
-            );
-        }
+        ring.push_back(entry);
     }
 }
 
@@ -113,10 +89,8 @@ pub fn clear_entries() {
     if let Ok(mut ring) = log_ring().lock() {
         ring.clear();
     }
-    if let Ok(file_guard) = log_file_slot().lock()
-        && let Some(path) = file_guard.as_ref()
-    {
-        let _ = fs::write(path, b"");
+    if let Some(path) = LEGACY_LOG_PATH.get() {
+        let _ = fs::remove_file(path);
     }
 }
 

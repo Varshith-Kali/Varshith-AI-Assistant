@@ -87,6 +87,8 @@
   let focusFollowupTick = $state(0);
   let panicWipeTick = $state(0);
   let githubStats = $state<GitHubRepoStats | null>(null);
+  let settingsVisible = $state(false);
+  let githubStatsRequested = false;
   let liveTranscript = $state<TranscriptLine | null>(null);
   let fileDragActive = $state(false);
   let dropFeedback = $state<string | null>(null);
@@ -101,6 +103,16 @@
   let requestedSettingsTab = $state<{ tab: 'about'; tick: number } | null>(null);
   let dropFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
   let bootLoaded = $state(false);
+
+  $effect(() => {
+    if (surface !== 'settings' || !settingsVisible || githubStatsRequested) return;
+    githubStatsRequested = true;
+    void hud.getGitHubStats().then((stats) => {
+      githubStats = stats;
+    }).catch(() => {
+      githubStatsRequested = false;
+    });
+  });
   let voiceRuntimeError = $state<string | null>(null);
   let lastVoiceConfigSig = '';
 
@@ -384,6 +396,7 @@
       }),
       hud.onVisibilityChanged((snap) => {
         answerOpen = snap.answerOpen;
+        settingsVisible = snap.hudVisible && snap.settingsOpen;
         if (snap.hudVisible || snap.answerOpen || snap.settingsOpen) {
           void refreshLiveReadiness();
         }
@@ -502,6 +515,9 @@
       await unlistenPromise.catch(() => []);
       try {
         const boot = await hud.bootstrap();
+        if (surface === 'settings' && boot.settingsTab === 'about' && !requestedSettingsTab) {
+          requestedSettingsTab = { tab: 'about', tick: 1 };
+        }
         platformOs = boot.os || 'windows';
         settings = boot.settings;
         stealth = boot.stealth;
@@ -520,7 +536,8 @@
           profile = await hud.getCandidateProfile();
           appLogs = await hud.getAppLogs();
         }
-        if (surface === 'settings' || surface === 'onboarding') {
+        settingsVisible = boot.visibility.hudVisible && boot.visibility.settingsOpen;
+        if (surface === 'onboarding') {
           void hud.getGitHubStats().then((stats) => {
             githubStats = stats;
           }).catch(() => {});

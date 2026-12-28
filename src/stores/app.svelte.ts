@@ -31,6 +31,7 @@ import type {
 import type { MacosPermissionsStatus } from '../lib/platform';
 
 export interface AppBootstrapPayload {
+  settingsTab?: string | null;
   os: string;
   settings: AppSettings;
   stealth: StealthStatus;

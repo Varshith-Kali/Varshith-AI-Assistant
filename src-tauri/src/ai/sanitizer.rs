@@ -7,6 +7,52 @@ pub struct StreamSanitizer {
     active_tag: Option<&'static str>,
 }
 
+/// Wait for the visible-answer heading before forwarding any untagged model preamble.
+/// Older models and custom routes that return a direct answer are supported at stream end.
+#[derive(Default)]
+pub struct FinalAnswer {
+    pending: String,
+    scanned: usize,
+    started: bool,
+    has_strategy: bool,
+    in_code: bool,
+}
+
+impl FinalAnswer {
+    pub fn push(&mut self, chunk: String) -> String {
+        if self.started {
+            return chunk;
+        }
+        self.pending.push_str(&chunk);
+        while let Some(length) = self.pending[self.scanned..].find('\n') {
+            let end = self.scanned + length + 1;
+            let line = self.pending[self.scanned..end].trim();
+            if line.starts_with("```") || line.starts_with("~~~") {
+                self.in_code = !self.in_code;
+            } else if !self.in_code {
+                let heading = line.trim_matches(['#', '*', '_', ':', ' ']);
+                if heading.eq_ignore_ascii_case("Suggested Concise Response") {
+                    let answer = self.pending.split_off(end);
+                    self.pending.clear();
+                    self.started = true;
+                    return answer;
+                }
+                self.has_strategy |= heading.eq_ignore_ascii_case("Best Answer Strategy");
+            }
+            self.scanned = end;
+        }
+        String::new()
+    }
+
+    pub fn flush(&mut self) -> String {
+        let text = std::mem::take(&mut self.pending);
+        if self.has_strategy {
+            return String::new();
+        }
+        text
+    }
+}
+
 /// Start an MCQ reply at the explicit answer line when the model adds a preamble.
 pub struct AnswerPrefix(Option<String>);
 
@@ -133,6 +179,25 @@ impl StreamSanitizer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streams_only_the_concise_response_and_keeps_unmarked_code() {
+        let mut filter = FinalAnswer::default();
+        assert!(
+            filter
+                .push(
+                    "Preamble\n### Best Answer Strategy\nPrivate draft.\n### Suggested Con".into()
+                )
+                .is_empty()
+        );
+        assert_eq!(filter.push("cise Response\nI would ".into()), "I would ");
+        assert_eq!(filter.push("test rollback.".into()), "test rollback.");
+        assert!(filter.flush().is_empty());
+        let mut direct = FinalAnswer::default();
+        let code = "```text\n### Suggested Concise Response\n```";
+        assert!(direct.push(code.into()).is_empty());
+        assert_eq!(direct.flush(), code);
+    }
 
     #[test]
     fn mcq_stream_starts_at_the_answer_line_and_keeps_unlabeled_answers() {

@@ -392,7 +392,10 @@ impl PipelineRuntime {
             let http = self.http_client.clone();
             let silero_path = self.models_dir.join("ggml-silero-v5.1.2.bin");
             let task = tauri::async_runtime::spawn(async move {
-                let load_scorer = |source| -> Box<dyn VadScorer> {
+                let load_scorer = |enabled: bool, source| -> Box<dyn VadScorer> {
+                    if !enabled {
+                        return Box::new(AdaptiveRmsVad::default());
+                    }
                     match SileroVadGgml::try_load(&silero_path, source) {
                         Ok(vad) => Box::new(vad),
                         Err(_) => Box::new(AdaptiveRmsVad::default()),
@@ -400,23 +403,30 @@ impl PipelineRuntime {
                 };
                 // Keep independent VAD and TurnDetector state per channel so Dual mode never mixes sources.
                 let mut mic = VoiceChannel::new(
-                    load_scorer(AudioSourceKind::Microphone),
+                    load_scorer(mic_on, AudioSourceKind::Microphone),
                     settings.vad_silence_ms,
                 );
                 let mut loopback = VoiceChannel::new(
-                    load_scorer(AudioSourceKind::Loopback),
+                    load_scorer(loopback_on, AudioSourceKind::Loopback),
                     settings.vad_silence_ms,
                 );
                 let mut last_err_emit = std::time::Instant::now()
                     .checked_sub(std::time::Duration::from_secs(10))
                     .unwrap_or_else(std::time::Instant::now);
                 let mut drained_turns: Vec<(AudioSourceKind, Vec<f32>)> = Vec::new();
-                let mut packet_gap_tick =
-                    tokio::time::interval(std::time::Duration::from_millis(100));
-                packet_gap_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 let mut errors_open = true;
 
                 loop {
+                    let packet_gap = [mic.packet_gap_deadline(), loopback.packet_gap_deadline()]
+                        .into_iter()
+                        .flatten()
+                        .min();
+                    let wait_for_gap = async {
+                        match packet_gap {
+                            Some(deadline) => tokio::time::sleep_until(deadline).await,
+                            None => std::future::pending::<()>().await,
+                        }
+                    };
                     let actions = tokio::select! {
                         maybe_chunk = rx.recv() => {
                             let Some(chunk) = maybe_chunk else { break; };
@@ -430,7 +440,7 @@ impl PipelineRuntime {
                             }
                             actions
                         }
-                        _ = packet_gap_tick.tick() => {
+                        _ = wait_for_gap, if rx.is_empty() => {
                             // Let queued packets reach VAD before treating a device as quiet.
                             if !rx.is_empty() { continue; }
                             let now = Instant::now();
@@ -686,6 +696,14 @@ impl PipelineRuntime {
                 .history_override
                 .unwrap_or_else(|| self.snapshot_history())
         };
+        sys_prompt.push_str(
+            "\n\n## Visible answer format\n\
+             Begin with the exact standalone line '### Suggested Concise Response'. The app removes this heading. \
+             Immediately follow it with the single final answer the user should read or say aloud. \
+             Keep any planning and reasoning internal. Omit strategy sections, drafts, and a second summary. \
+             Start with the direct answer. Use first person for interview responses and use short bullets only when they help. \
+             Include requested code, evidence, or essential caveats in this same answer.",
+        );
         let req = InferenceRequest {
             system_prompt: sys_prompt,
             history,
@@ -1068,6 +1086,11 @@ impl VoiceChannel {
             self.scorer.reset();
         }
         action
+    }
+
+    fn packet_gap_deadline(&self) -> Option<Instant> {
+        self.last_packet
+            .map(|last_packet| last_packet + self.detector.remaining_packet_gap())
     }
 }
 

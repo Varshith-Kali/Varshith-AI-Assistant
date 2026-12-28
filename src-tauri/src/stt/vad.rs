@@ -322,16 +322,20 @@ impl TurnDetector {
         gap: Duration,
         remaining_pcm: &[f32],
     ) -> (bool, TurnAction) {
-        let remaining_ms = self
-            .silence_hangover_ms
-            .saturating_sub(self.silence_accum_ms);
-        if gap >= Duration::from_millis(u64::from(remaining_ms)) {
+        if gap >= self.remaining_packet_gap() {
             let action = self.drain_with_tail(remaining_pcm);
             self.pre_roll.clear();
             self.onset_samples = 0;
             return (true, action);
         }
         (false, TurnAction::None)
+    }
+
+    pub(crate) fn remaining_packet_gap(&self) -> Duration {
+        Duration::from_millis(u64::from(
+            self.silence_hangover_ms
+                .saturating_sub(self.silence_accum_ms),
+        ))
     }
 
     /// Drains any active buffered speech immediately (called on manual stop / hotkey trigger).

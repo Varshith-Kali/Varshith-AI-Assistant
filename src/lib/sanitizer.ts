@@ -5,6 +5,29 @@ const UNCLOSED_TRAILING_REASONING =
 const ORPHAN_CLOSING_REASONING =
   /<\/(think|thinking|reasoning|thought)\s*>/gi;
 
+/** Older saved answers can contain both a strategy and a separate final response. */
+export function visibleAnswer(input: string): string {
+  const clean = stripReasoningTags(input);
+  let fence = '';
+  let sawStrategy = false;
+  let offset = 0;
+  for (const line of clean.split('\n')) {
+    offset += line.length + 1;
+    const delimiter = /^(?: {0,3})(`{3,}|~{3,})/.exec(line)?.[1];
+    if (delimiter) {
+      if (!fence) fence = delimiter;
+      else if (delimiter[0] === fence[0] && delimiter.length >= fence.length) fence = '';
+      continue;
+    }
+    if (fence) continue;
+    if (/^#{1,6}\s+best answer strategy\s*:?\s*$/i.test(line)) sawStrategy = true;
+    if (sawStrategy && /^#{1,6}\s+suggested concise response\s*:?\s*$/i.test(line)) {
+      return clean.slice(offset).trimStart();
+    }
+  }
+  return clean;
+}
+
 /**
  * Strips model chain-of-thought reasoning blocks across complete or in-progress streams.
  * Preserves leading/internal markdown whitespace while removing trailing incomplete tags.

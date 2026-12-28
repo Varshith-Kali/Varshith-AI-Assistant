@@ -115,9 +115,36 @@ fn per_window_stealth_config(label: &str, config: &StealthConfig) -> StealthConf
 #[derive(Default)]
 pub struct WindowCoordinator {
     state: Mutex<CoordinatorState>,
+    auxiliary_window_creation: Mutex<()>,
 }
 
 impl WindowCoordinator {
+    // Call from async IPC or a worker thread. WebView2 creation can block a
+    // synchronous Windows event callback while it waits for the UI thread.
+    fn get_or_create_auxiliary(
+        &self,
+        app: &AppHandle,
+        label: &str,
+    ) -> Result<WebviewWindow, String> {
+        let _guard = self
+            .auxiliary_window_creation
+            .lock()
+            .map_err(|e| e.to_string())?;
+        if let Some(window) = app.get_webview_window(label) {
+            return Ok(window);
+        }
+        let config = app
+            .config()
+            .app
+            .windows
+            .iter()
+            .find(|window| window.label == label)
+            .ok_or_else(|| format!("window `{label}` not configured"))?;
+        tauri::WebviewWindowBuilder::from_config(app, config)
+            .and_then(|builder| builder.build())
+            .map_err(|e| e.to_string())
+    }
+
     pub fn applied_stealth_status(&self) -> StealthStatus {
         self.state
             .lock()
@@ -711,9 +738,7 @@ impl WindowCoordinator {
     }
 
     pub fn open_snipper(&self, app: &AppHandle, stealth: &StealthConfig) -> Result<(), String> {
-        let snipper = app
-            .get_webview_window("snipper")
-            .ok_or_else(|| "snipper window unavailable".to_string())?;
+        let snipper = self.get_or_create_auxiliary(app, "snipper")?;
 
         // Choose the monitor currently under the user's mouse cursor, falling back to pill/primary monitor.
         let cursor_mon = {
@@ -807,9 +832,16 @@ impl WindowCoordinator {
         focus: bool,
         stealth: &StealthConfig,
     ) -> Result<(), String> {
-        let win = app
-            .get_webview_window(label)
-            .ok_or_else(|| format!("window `{label}` not found"))?;
+        let win = match app.get_webview_window(label) {
+            Some(window) => window,
+            None if visible && matches!(label, "settings" | "onboarding") => {
+                self.get_or_create_auxiliary(app, label)?
+            }
+            None if !visible && matches!(label, "settings" | "snipper" | "onboarding") => {
+                return Ok(());
+            }
+            None => return Err(format!("window `{label}` not found")),
+        };
         if visible {
             if label == "onboarding" {
                 let _ = win.center();

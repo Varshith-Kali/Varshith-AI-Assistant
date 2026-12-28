@@ -1,4 +1,4 @@
-import type { ShortcutMeta } from './catalog';
+import { SNAP_SHORTCUT_LABEL, type ShortcutMeta } from './catalog';
 
 export interface MacosPermissionsStatus {
   screenRecording: boolean;
@@ -34,7 +34,7 @@ export function getOsLabels(os?: string | null): OsLabels {
       credStore: 'macOS Keychain',
       ocrEngineName: 'Apple Vision OCR',
       pasteShortcut: 'Cmd+V',
-      snapKey: 'Ctrl+Shift+S',
+      snapKey: SNAP_SHORTCUT_LABEL,
       snipKey: 'Ctrl+Shift+A',
       hideKey: 'Ctrl+Shift+V',
       clickThroughKey: 'Ctrl+Option+A',
@@ -52,7 +52,7 @@ export function getOsLabels(os?: string | null): OsLabels {
     credStore: 'Windows Credential Manager',
     ocrEngineName: 'Windows OCR',
     pasteShortcut: 'Ctrl+V',
-    snapKey: 'Ctrl+Shift+S',
+    snapKey: SNAP_SHORTCUT_LABEL,
     snipKey: 'Ctrl+Shift+A',
     hideKey: 'Ctrl+Shift+V',
     clickThroughKey: 'Alt+A',

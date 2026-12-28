@@ -58,7 +58,7 @@ Compared to the [v1 Electron edition (`v1` branch)](https://github.com/TechyCSR/
 - **Capture Exclusion & Non-Activating Mode:** On Windows, capture exclusion is always enabled. OpenCluely keeps a window hidden when Windows cannot verify protection. Capture behavior depends on the share source and capture software. Check the receiver view and use `Ctrl+Shift+V` to hide or restore the HUD.
 - **Offline Dual Audio + Smart Captions:** Listens to your mic and speaker loopback together (WASAPI on Windows, CoreAudio + ScreenCaptureKit on macOS). Local Whisper models (`Base`, `Small`, `Large v3 Turbo`) run on CPU with Pause/Resume/Cancel downloads and $0 voice bills, plus automatic trailing-sentence drain when you stop (`Alt+R` / `Ctrl+Option+R`).
 - **Gemini Live Real-Time Voice (Optional):** Pick **Gemini Live (Real-Time)** in **Settings -> Audio & Whisper** to stream audio to Google's `gemini-3.5-transcribe-live` model with your existing Gemini key. Captions update while people speak, your mic and the speaker audio each get their own session (so labels stay correct), short pauses join into one question, and sessions renew before Google's 10-minute limit.
-- **Cursor-Monitor Snap, Region Snip & Live Watch:** Hit `Ctrl+Shift+S` to snap the monitor under your cursor (or `Ctrl+Shift+A` to drag a region). Native OCR (Windows OCR / Apple Vision) reads text in milliseconds before falling back to vision for diagrams. Need hands-free tracking? Toggle **Live Watch** for automatic interval checks.
+- **Cursor-Monitor Snap, Region Snip & Live Watch:** Hit `Ctrl+Space` to snap the monitor under your cursor (or `Ctrl+Shift+A` to drag a region). Native OCR (Windows OCR / Apple Vision) reads text in milliseconds before falling back to vision for diagrams. Need hands-free tracking? Toggle **Live Watch** for automatic interval checks.
 - **Clean Code Sidebar, Auto-Type & Tap-to-Type:** Moves code blocks into a right-hand sidebar stripped of comments. Use humanized **Auto-Type** (with live countdown + `Play`, `Pause`, `End`/`Esc`), or flip on **Tap-to-Type** *(Experimental)* to type one character of the solution per key tap at your own pace. Administrator windows blocked by UIPI fall back to auto-clipboard + `Ctrl+V`.
 - **Saved Multi-Chat Sessions (`< >`):** Every Snap, Snip, Voice turn, Dropped File, and follow-up lands in your active chat. Hop between chats with `< >`, start `+ New Chat`, or wipe an active session anytime.
 - **Drag-and-Drop Solving & Profile Context:** Drop screenshots (`.png`, `.jpg`, `.webp`) or code/text files straight onto the pill or Answer Box, or drop a `.txt`/`.md` resume in Preferences to tailor behavioral answers.
@@ -87,7 +87,7 @@ For a public question that needs a live source, type `/research` followed by the
 ## Quick Flow
 
 1. **Setup Wizard:** Review capture exclusion, configure and test your AI route, and choose your offline Whisper model.
-2. **Snap (`Ctrl+Shift+S`) or Snip (`Ctrl+Shift+A`):** Captures your problem and opens the Answer Box with streaming explanations on the left and clean code in the **Code Sidebar** on the right.
+2. **Snap (`Ctrl+Space`) or Snip (`Ctrl+Shift+A`):** Captures your problem and opens the Answer Box with streaming explanations on the left and clean code in the **Code Sidebar** on the right.
 3. **Live Voice (`Alt+R`):** Listen for spoken questions in the active chat, even through long pauses. Choose **Edit** on a finished caption to correct it before selecting **Answer**.
 4. **Stay in Context (`< >`):** Follow-ups, voice turns, files, and screenshots stay grouped per chat session.
 5. **Type Cleanly:** Hit **Type** (or enable **Tap** when turned on in Settings) and steer anytime with `Play` / `Pause` / `End` or `Esc`. Typing waits while you hold `Ctrl`, `Alt` or `Win`, so no typed key becomes a shortcut.
@@ -100,7 +100,7 @@ Under **Preferences → Audio & Whisper**, choose **System Audio Only** to captu
 
 | Action | Shortcut | Description |
 | :--- | :--- | :--- |
-| **Snap Screen** | `Ctrl + Shift + S` | Capture the whole monitor under your cursor and solve |
+| **Snap Screen** | `Ctrl + Space` | Capture the whole monitor under your cursor and solve |
 | **Snip Area** | `Ctrl + Shift + A` | Drag across any region on your cursor's monitor to solve |
 | **Toggle Voice** | `Alt + R` *(Win)* / `Ctrl + Option + R` *(Mac)* | Start / stop dual mic + speaker transcription (drains trailing speech) |
 | **Open / Focus Chat** | `Ctrl + Shift + C` | Open the Answer & Code Sidebar window and focus follow-up input |
@@ -228,7 +228,7 @@ Build outputs land at:
    - **Screen & System Audio Recording:** needed for Snap/Snip captures and system/call loopback audio (`ScreenCaptureKit`).
    - **Microphone:** needed for mic capture.
    - **Accessibility:** needed only for **Auto-Type** and **Tap-to-Type** (`CGEvent` / `CGEventTap`). Without it, snippets copy cleanly to clipboard for `Cmd + V`.
-3. **macOS Shortcuts:** OpenCluely uses `Ctrl + Shift + S` (Snap), `Ctrl + Shift + A` (Snip), `Ctrl + Option + R` (Voice), `Ctrl + Shift + C` (Chat), `Ctrl + Option + A` (Click-through), `Ctrl + Shift + V` (Show/Hide), `Ctrl + ,` (Preferences), `Ctrl + Option + Q` (Panic Clear), and `Esc` (Stop).
+3. **macOS Shortcuts:** OpenCluely uses `Ctrl + Space` (Snap), `Ctrl + Shift + A` (Snip), `Ctrl + Option + R` (Voice), `Ctrl + Shift + C` (Chat), `Ctrl + Option + A` (Click-through), `Ctrl + Shift + V` (Show/Hide), `Ctrl + ,` (Preferences), `Ctrl + Option + Q` (Panic Clear), and `Esc` (Stop).
 
 ---
 

@@ -1948,12 +1948,13 @@ fn cancel_app_update(app: AppHandle, state: State<AppState>) -> AppUpdateState {
 
 fn register_global_shortcuts(app: &AppHandle) {
     let gs = app.global_shortcut();
+    let snap = ("Control+Space", "snap");
     #[cfg(target_os = "macos")]
     let specs: &[(&str, &str)] = &[
         ("Control+Shift+V", "visibility"),
         ("Control+Alt+Q", "panic"),
         ("Control+Alt+A", "click_through"),
-        ("Control+Shift+S", "snap"),
+        snap,
         ("Control+Shift+A", "snip"),
         ("Control+Alt+R", "mic_toggle"),
         ("Control+Shift+C", "chat_focus"),
@@ -1964,7 +1965,7 @@ fn register_global_shortcuts(app: &AppHandle) {
         ("CommandOrControl+Shift+V", "visibility"),
         ("CommandOrControl+Alt+Q", "panic"),
         ("Alt+A", "click_through"),
-        ("CommandOrControl+Shift+S", "snap"),
+        snap,
         ("CommandOrControl+Shift+A", "snip"),
         ("Alt+R", "mic_toggle"),
         ("CommandOrControl+Shift+C", "chat_focus"),

@@ -2,13 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { getGlobalShortcutsForOs, getOsLabels } from './platform';
 
 describe('OS-aware labels & shortcuts', () => {
-  it('keeps Windows defaults unchanged', () => {
+  it('maps Windows shortcut defaults', () => {
     const win = getOsLabels('windows');
     expect(win.isMac).toBe(false);
     expect(win.osBadge).toBe('Windows x64');
     expect(win.credStore).toBe('Windows Credential Manager');
     expect(win.micKey).toBe('Alt+R');
     expect(win.clickThroughKey).toBe('Alt+A');
+    expect(win.snapKey).toBe('Ctrl+Space');
   });
 
   it('maps macOS labels, Keychain, Vision OCR, and conflict-free shortcuts', () => {
@@ -20,6 +21,7 @@ describe('OS-aware labels & shortcuts', () => {
     expect(mac.pasteShortcut).toBe('Cmd+V');
     expect(mac.micKey).toBe('Ctrl+Option+R');
     expect(mac.clickThroughKey).toBe('Ctrl+Option+A');
+    expect(mac.snapKey).toBe('Ctrl+Space');
 
     const shortcuts = getGlobalShortcutsForOs('macos');
     const keys = shortcuts.map((s) => s.keys);

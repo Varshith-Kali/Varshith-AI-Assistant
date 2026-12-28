@@ -45,6 +45,7 @@ pub async fn test_route(
 ) -> Result<RouteTestReport, String> {
     let endpoint = tested_endpoint(route);
     let req = InferenceRequest {
+        screenshot_set: false,
         system_prompt: TEST_SYSTEM_PROMPT.to_string(),
         history: Vec::new(),
         user_prompt: TEST_PROMPT.to_string(),

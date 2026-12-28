@@ -182,6 +182,7 @@ impl AudioEvents {
 }
 
 pub struct PromptRunInput {
+    pub screenshot_set: bool,
     pub allow_web_search: bool,
     pub use_personal_context: bool,
     pub request_id: String,
@@ -705,6 +706,7 @@ impl PipelineRuntime {
              Include requested code, evidence, or essential caveats in this same answer.",
         );
         let req = InferenceRequest {
+            screenshot_set: input.screenshot_set,
             system_prompt: sys_prompt,
             history,
             user_prompt: question.to_owned(),
@@ -799,7 +801,6 @@ impl PipelineRuntime {
             if existing_hashes.contains(&hash) {
                 return Err("That view is already in the set. Scroll and try again.".into());
             }
-            let jpeg = encode_frame_jpeg(&frame, 2048, 85)?;
             let ocr = if include_ocr {
                 PlatformOcrEngine
                     .extract_text(&frame)
@@ -809,6 +810,8 @@ impl PipelineRuntime {
             } else {
                 String::new()
             };
+            let frame = crate::platform::capture_common::trim_solid_border(frame);
+            let jpeg = encode_frame_jpeg(&frame, 2048, 85)?;
             Ok(crate::screenshot_batch::ScreenshotPage { hash, jpeg, ocr })
         }
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]

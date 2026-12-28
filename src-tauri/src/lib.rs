@@ -911,6 +911,7 @@ fn emit_answer_error_delta(
 }
 
 struct StreamDispatchRequest {
+    screenshot_set: bool,
     session_id: String,
     request_id: String,
     preview_prompt: String,
@@ -1026,6 +1027,7 @@ async fn dispatch_answer_prompt(
         &settings,
         &profile,
         PromptRunInput {
+            screenshot_set: req.screenshot_set,
             allow_web_search: req.source == "chat" && req.images_jpeg.is_empty(),
             use_personal_context: matches!(req.source.as_str(), "chat" | "voice"),
             request_id: req.request_id,
@@ -1232,6 +1234,7 @@ async fn capture_and_solve(
         &app,
         &state,
         StreamDispatchRequest {
+            screenshot_set: false,
             session_id: target_session_id,
             request_id: request_id.clone(),
             preview_prompt: summary.ocr_preview.clone(),
@@ -1280,6 +1283,7 @@ async fn ask_ai_prompt(
         &app,
         &state,
         StreamDispatchRequest {
+            screenshot_set: false,
             session_id: target_session_id,
             request_id,
             preview_prompt: prompt.clone(),
@@ -1344,6 +1348,7 @@ async fn solve_dropped_file(
         &app,
         &state,
         StreamDispatchRequest {
+            screenshot_set: false,
             session_id: target_session_id,
             request_id,
             preview_prompt: prepared.preview,

@@ -16,6 +16,7 @@ pub struct ChatMessage {
 
 #[derive(Debug, Clone)]
 pub struct InferenceRequest {
+    pub screenshot_set: bool,
     pub system_prompt: String,
     pub history: Vec<ChatMessage>,
     pub user_prompt: String,
@@ -851,6 +852,7 @@ mod tests {
 
     fn sample_request() -> InferenceRequest {
         InferenceRequest {
+            screenshot_set: false,
             system_prompt: "You are helpful.".into(),
             history: Vec::new(),
             user_prompt: "Explain sharding".into(),

@@ -96,6 +96,61 @@ pub fn frame_fingerprint(rgba: &[u8]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
+/// Removes a solid-color outer border while retaining padding around every differing pixel.
+pub(crate) fn trim_solid_border(frame: CapturedFrame) -> CapturedFrame {
+    let width = frame.width as usize;
+    let height = frame.height as usize;
+    let Some(background) = frame.rgba.get(..4) else {
+        return frame;
+    };
+    if width < 128 || height < 128 || frame.rgba.len() != width * height * 4 {
+        return frame;
+    }
+    let stride = width * 4;
+    let mut top = height;
+    let mut bottom = 0;
+    let mut left = width;
+    let mut right = 0;
+    for (y, row) in frame.rgba.chunks_exact(stride).enumerate() {
+        if let Some(first) = row.chunks_exact(4).position(|p| p != background) {
+            let last = width
+                - row
+                    .chunks_exact(4)
+                    .rev()
+                    .position(|p| p != background)
+                    .unwrap();
+            top = top.min(y);
+            bottom = y + 1;
+            left = left.min(first);
+            right = right.max(last);
+        }
+        // The retained margin already reaches every edge.
+        if top <= 32 && left <= 32 && right + 32 >= width && bottom + 32 >= height {
+            return frame;
+        }
+    }
+    if bottom == 0 {
+        return frame;
+    }
+    let x0 = left.saturating_sub(32);
+    let x1 = (right + 32).min(width);
+    let y0 = top.saturating_sub(32);
+    let y1 = (bottom + 32).min(height);
+    if (x1 - x0) * (y1 - y0) * 8 >= width * height * 7 {
+        return frame;
+    }
+    let mut rgba = Vec::with_capacity((x1 - x0) * (y1 - y0) * 4);
+    for row in frame.rgba[y0 * stride..y1 * stride].chunks_exact(stride) {
+        rgba.extend_from_slice(&row[x0 * 4..x1 * 4]);
+    }
+    CapturedFrame {
+        width: (x1 - x0) as u32,
+        height: (y1 - y0) as u32,
+        rgba,
+        ..frame
+    }
+}
+
 /// Compresses and caps oversized screenshots into compact JPEG bytes for multimodal LLM fallback.
 pub fn encode_frame_jpeg(
     frame: &CapturedFrame,
@@ -132,6 +187,28 @@ pub fn encode_frame_jpeg(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn solid_border_trim_retains_every_non_background_pixel() {
+        let mut frame = CapturedFrame {
+            width: 300,
+            height: 256,
+            scale_factor: 1.0,
+            rgba: vec![255; 300 * 256 * 4],
+        };
+        for (x, y) in [(98, 85), (190, 150)] {
+            frame.rgba[(y * 300 + x) * 4] = 17;
+        }
+        let trimmed = trim_solid_border(frame);
+        assert_eq!((trimmed.width, trimmed.height), (157, 130));
+        let marks: Vec<_> = trimmed
+            .rgba
+            .chunks_exact(4)
+            .enumerate()
+            .filter_map(|(i, p)| (p[0] == 17).then_some(i))
+            .collect();
+        assert_eq!(marks, [32 * 157 + 32, 97 * 157 + 124]);
+    }
 
     #[test]
     fn resolve_physical_rect_scales_hidpi_and_clamps_to_desktop() {

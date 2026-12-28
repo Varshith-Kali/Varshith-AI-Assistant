@@ -148,6 +148,15 @@ where
     }
     let (candidates, mut selection_reason) =
         plan_route_order(task, modality, raw_candidates, false)?;
+    let candidates = screenshot_route_order(candidates, req.screenshot_set, req.images_jpeg.len())?;
+    if req.screenshot_set
+        && candidates
+            .first()
+            .is_some_and(|route| route.provider == LlmProviderId::Groq)
+    {
+        selection_reason =
+            "Selected Groq vision for a screenshot set within its image limit".into();
+    }
     let ungrounded_request = req.web_search.then(|| InferenceRequest {
         web_search: false,
         ..req.clone()
@@ -350,9 +359,57 @@ where
     Err(combined)
 }
 
+fn screenshot_route_order(
+    mut routes: Vec<ProviderRoute>,
+    screenshot_set: bool,
+    image_count: usize,
+) -> Result<Vec<ProviderRoute>, String> {
+    if !screenshot_set {
+        return Ok(routes);
+    }
+    let is_groq_qwen = |route: &ProviderRoute| {
+        route.provider == LlmProviderId::Groq && route.model == "qwen/qwen3.8-27b"
+    };
+    if image_count > 3 {
+        routes.retain(|route| !is_groq_qwen(route));
+        if routes.is_empty() {
+            return Err("Groq Qwen supports up to three images per request. Enable Gemini vision to send this complete screenshot set.".into());
+        }
+    } else if let Some(index) = routes.iter().position(is_groq_qwen) {
+        let groq = routes.remove(index);
+        routes.insert(0, groq);
+    }
+    Ok(routes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screenshot_routing_prefers_groq_only_when_all_images_fit() {
+        let gemini = ProviderRoute {
+            model: "gemini-3.5-flash-lite".into(),
+            ..route(LlmProviderId::Gemini, None, true)
+        };
+        let groq = ProviderRoute {
+            model: "qwen/qwen3.8-27b".into(),
+            ..route(LlmProviderId::Groq, None, true)
+        };
+        let routes = vec![gemini, groq.clone()];
+        assert_eq!(
+            screenshot_route_order(routes.clone(), true, 3).unwrap()[0].provider,
+            LlmProviderId::Groq
+        );
+        let large = screenshot_route_order(routes.clone(), true, 4).unwrap();
+        assert_eq!(large.len(), 1);
+        assert_eq!(large[0].provider, LlmProviderId::Gemini);
+        assert!(screenshot_route_order(vec![groq], true, 4).is_err());
+        assert_eq!(
+            screenshot_route_order(routes, false, 1).unwrap()[0].provider,
+            LlmProviderId::Gemini
+        );
+    }
 
     fn route(provider: LlmProviderId, base_url: Option<&str>, enabled: bool) -> ProviderRoute {
         ProviderRoute {

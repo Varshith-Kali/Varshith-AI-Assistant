@@ -94,6 +94,8 @@ For a public question that needs a live source, type `/research` followed by the
 
 For a question that spans several screens, press **Ctrl+Shift+Space** to add each view, scrolling between captures and leaving a few lines of overlap. Press **Ctrl+Shift+Enter** to send up to eight screenshots together for one answer. The toolbar shows the count and offers **Add screenshot**, **Send screenshot set**, and **Clear screenshot set** controls. The set belongs to the chat where you started it and needs an enabled model that accepts images.
 
+When enabled, Groq Qwen is tried first for sets of up to three images. For larger sets, enable Gemini or another vision route that accepts all the pages. [Groq Qwen image limits](https://console.groq.com/docs/model/qwen/qwen3.8-27b)
+
 Under **Preferences → Audio & Whisper**, choose **System Audio Only** to capture the remote speaker directly. With Offline Voice or Groq Cloud Voice, add names and technical terms under **Speech vocabulary**.
 
 ---

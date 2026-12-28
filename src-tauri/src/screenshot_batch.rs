@@ -171,6 +171,7 @@ pub(crate) async fn send_screenshot_batch(
         &app,
         &state,
         StreamDispatchRequest {
+            screenshot_set: true,
             session_id,
             request_id,
             preview_prompt,

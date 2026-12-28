@@ -267,6 +267,26 @@
     }
   }
 
+  let screenshotCount = $state(0);
+  let screenshotBatchBusy = $state(false);
+
+  async function handleScreenshotBatch(action: 'add' | 'send' | 'clear') {
+    if (screenshotBatchBusy) return;
+    screenshotBatchBusy = true;
+    try {
+      if (action === 'add') screenshotCount = await hud.addScreenshotToBatch();
+      else {
+        if (action === 'send') await hud.sendScreenshotBatch();
+        else await hud.clearScreenshotBatch();
+        screenshotCount = 0;
+      }
+    } catch (error) {
+      showDropFeedback(String(error));
+    } finally {
+      screenshotBatchBusy = false;
+    }
+  }
+
   async function handleSnipAction() {
     try {
       await hud.openSnipper();
@@ -453,6 +473,9 @@
           void handleSnapAction();
         }
       }),
+      hud.onShortcutCaptureBatch((action) => {
+        if (surface === 'pill') void handleScreenshotBatch(action === 'capture_batch_add' ? 'add' : 'send');
+      }),
       hud.onShortcutMic(() => {
         if (surface === 'pill') {
           void toggleMicListening();
@@ -460,6 +483,7 @@
       }),
       hud.onPanicWipe(() => {
         streamBatch.reset();
+        screenshotCount = 0;
         liveTranscript = null;
         listening = false;
         answerOpen = false;
@@ -515,6 +539,11 @@
       await unlistenPromise.catch(() => []);
       try {
         const boot = await hud.bootstrap();
+        if (surface === 'pill') {
+          void hud.screenshotBatchCount().then((count) => {
+            if (!screenshotBatchBusy) screenshotCount = count;
+          }).catch(() => {});
+        }
         if (surface === 'settings' && boot.settingsTab === 'about' && !requestedSettingsTab) {
           requestedSettingsTab = { tab: 'about', tick: 1 };
         }
@@ -635,6 +664,9 @@
     {collapsePopoversTick}
     {updateState}
     onSnap={() => void handleSnapAction()}
+    {screenshotCount}
+    {screenshotBatchBusy}
+    onScreenshotBatch={(action) => void handleScreenshotBatch(action)}
     onSnip={() => void handleSnipAction()}
     onToggleMic={() => void toggleMicListening()}
     onCycleAudioMode={(mode: AudioSourceMode) =>

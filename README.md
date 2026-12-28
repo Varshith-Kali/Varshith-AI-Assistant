@@ -92,6 +92,8 @@ For a public question that needs a live source, type `/research` followed by the
 4. **Stay in Context (`< >`):** Follow-ups, voice turns, files, and screenshots stay grouped per chat session.
 5. **Type Cleanly:** Hit **Type** (or enable **Tap** when turned on in Settings) and steer anytime with `Play` / `Pause` / `End` or `Esc`. Typing waits while you hold `Ctrl`, `Alt` or `Win`, so no typed key becomes a shortcut.
 
+For a question that spans several screens, press **Ctrl+Shift+Space** to add each view, scrolling between captures and leaving a few lines of overlap. Press **Ctrl+Shift+Enter** to send up to eight screenshots together for one answer. The toolbar shows the count and offers **Add screenshot**, **Send screenshot set**, and **Clear screenshot set** controls. The set belongs to the chat where you started it and needs an enabled model that accepts images.
+
 Under **Preferences → Audio & Whisper**, choose **System Audio Only** to capture the remote speaker directly. With Offline Voice or Groq Cloud Voice, add names and technical terms under **Speech vocabulary**.
 
 ---
@@ -101,6 +103,8 @@ Under **Preferences → Audio & Whisper**, choose **System Audio Only** to captu
 | Action | Shortcut | Description |
 | :--- | :--- | :--- |
 | **Snap Screen** | `Ctrl + Space` | Capture the whole monitor under your cursor and solve |
+| **Add Screenshot** | `Ctrl + Shift + Space` | Add the monitor under the cursor to the screenshot set |
+| **Send Screenshot Set** | `Ctrl + Shift + Enter` | Send the ordered set for one combined answer |
 | **Snip Area** | `Ctrl + Shift + A` | Drag across any region on your cursor's monitor to solve |
 | **Toggle Voice** | `Alt + R` *(Win)* / `Ctrl + Option + R` *(Mac)* | Start / stop dual mic + speaker transcription (drains trailing speech) |
 | **Open / Focus Chat** | `Ctrl + Shift + C` | Open the Answer & Code Sidebar window and focus follow-up input |

@@ -1,6 +1,8 @@
 import type { CodingLanguageMeta, LlmProviderId, SkillMeta } from './types';
 
 export const SNAP_SHORTCUT_LABEL = 'Ctrl+Space';
+export const ADD_SCREENSHOT_SHORTCUT = 'Ctrl+Shift+Space';
+export const SEND_SCREENSHOTS_SHORTCUT = 'Ctrl+Shift+Enter';
 
 export const CODING_LANGUAGES: readonly CodingLanguageMeta[] = [
   { id: 'cpp', label: 'C++', shortLabel: 'C++', shikiLang: 'cpp' },
@@ -153,6 +155,8 @@ export interface ShortcutMeta {
 
 export const GLOBAL_SHORTCUTS: readonly ShortcutMeta[] = [
   { keys: SNAP_SHORTCUT_LABEL, action: 'Snap full screen & solve' },
+  { keys: ADD_SCREENSHOT_SHORTCUT, action: 'Add screenshot to set' },
+  { keys: SEND_SCREENSHOTS_SHORTCUT, action: 'Send screenshot set' },
   { keys: 'Ctrl+Shift+A', action: 'Snip screen area & solve' },
   { keys: 'Ctrl+Shift+V', action: 'Hide / show OpenCluely' },
   { keys: 'Alt+A', action: 'Click through overlay toggle' },

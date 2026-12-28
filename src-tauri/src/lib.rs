@@ -3,6 +3,7 @@ pub mod config;
 pub mod logger;
 pub mod pipeline;
 pub mod platform;
+mod screenshot_batch;
 pub mod skills;
 pub mod stt;
 pub mod updater;
@@ -59,6 +60,8 @@ pub struct MacosPermissions {
 }
 
 pub struct AppState {
+    screenshot_batch: Mutex<screenshot_batch::ScreenshotBatch>,
+    screenshot_batch_busy: AtomicBool,
     settings_tab: Mutex<Option<String>>,
     pub settings: Mutex<AppSettings>,
     pub profile: Mutex<CandidateProfile>,
@@ -494,6 +497,7 @@ fn stop_auto_watch(app: &AppHandle, state: &AppState) {
 
 fn execute_panic_wipe(app: &AppHandle, state: &AppState) -> Result<HudVisibilitySnapshot, String> {
     state.panic_generation.fetch_add(1, Ordering::SeqCst);
+    screenshot_batch::clear_batch(state);
     // Drop queued audio instead of the graceful drain, which can send speech to a cloud STT.
     let _ = state.pipeline.abort_listening();
     stop_auto_watch(app, state);
@@ -913,7 +917,7 @@ struct StreamDispatchRequest {
     prompt: String,
     source: String,
     ocr_elapsed_ms: Option<u64>,
-    image_jpeg: Option<Vec<u8>>,
+    images_jpeg: Vec<Vec<u8>>,
 }
 
 #[tauri::command]
@@ -965,7 +969,7 @@ async fn dispatch_answer_prompt(
                 id: req.request_id.clone(),
                 prompt: req.preview_prompt.clone(),
                 // Follow-ups replay this, not the short preview (and never an empty message).
-                model_prompt: replay_prompt_text(&req.prompt, req.image_jpeg.is_some()),
+                model_prompt: replay_prompt_text(&req.prompt, !req.images_jpeg.is_empty()),
                 source: req.source.clone(),
                 skill_id: settings.active_skill.clone(),
                 provider: None,
@@ -1022,11 +1026,11 @@ async fn dispatch_answer_prompt(
         &settings,
         &profile,
         PromptRunInput {
-            allow_web_search: req.source == "chat" && req.image_jpeg.is_none(),
+            allow_web_search: req.source == "chat" && req.images_jpeg.is_empty(),
             use_personal_context: matches!(req.source.as_str(), "chat" | "voice"),
             request_id: req.request_id,
             prompt: req.prompt,
-            image_jpeg: req.image_jpeg,
+            images_jpeg: req.images_jpeg,
             history_override: Some(history_for_session),
         },
         |delta| {
@@ -1234,7 +1238,7 @@ async fn capture_and_solve(
             prompt: final_prompt,
             source: source_kind.to_string(),
             ocr_elapsed_ms: summary.ocr_elapsed_ms,
-            image_jpeg: jpeg,
+            images_jpeg: jpeg.into_iter().collect(),
         },
     )
     .await
@@ -1282,7 +1286,7 @@ async fn ask_ai_prompt(
             prompt,
             source: source.unwrap_or_else(|| "chat".to_string()),
             ocr_elapsed_ms: None,
-            image_jpeg: None,
+            images_jpeg: Vec::new(),
         },
     )
     .await
@@ -1346,7 +1350,7 @@ async fn solve_dropped_file(
             prompt: prepared.prompt,
             source: "screen".to_string(),
             ocr_elapsed_ms: prepared.ocr_elapsed_ms,
-            image_jpeg: prepared.image_jpeg,
+            images_jpeg: prepared.image_jpeg.into_iter().collect(),
         },
     )
     .await
@@ -1955,6 +1959,8 @@ fn register_global_shortcuts(app: &AppHandle) {
         ("Control+Alt+Q", "panic"),
         ("Control+Alt+A", "click_through"),
         snap,
+        ("Control+Shift+Space", "capture_batch_add"),
+        ("Control+Shift+Enter", "capture_batch_send"),
         ("Control+Shift+A", "snip"),
         ("Control+Alt+R", "mic_toggle"),
         ("Control+Shift+C", "chat_focus"),
@@ -1966,6 +1972,8 @@ fn register_global_shortcuts(app: &AppHandle) {
         ("CommandOrControl+Alt+Q", "panic"),
         ("Alt+A", "click_through"),
         snap,
+        ("Control+Shift+Space", "capture_batch_add"),
+        ("Control+Shift+Enter", "capture_batch_send"),
         ("CommandOrControl+Shift+A", "snip"),
         ("Alt+R", "mic_toggle"),
         ("CommandOrControl+Shift+C", "chat_focus"),
@@ -2013,6 +2021,13 @@ fn register_global_shortcuts(app: &AppHandle) {
                 }
                 "snap" => {
                     let _ = app_handle.emit("hud:shortcut-snap", ());
+                }
+                "capture_batch_add" | "capture_batch_send" => {
+                    let _ = app_handle.emit_to(
+                        "pill",
+                        "hud:shortcut-capture-batch",
+                        action_name.as_str(),
+                    );
                 }
                 "snip" => {
                     let settings = state.settings.lock().map(|s| s.clone()).unwrap_or_default();
@@ -2119,6 +2134,8 @@ pub fn run() {
             let pipeline = Arc::new(PipelineRuntime::new(models_dir));
             pipeline.set_history(chats.active_history_messages());
             app.manage(AppState {
+                screenshot_batch: Mutex::new(screenshot_batch::ScreenshotBatch::default()),
+                screenshot_batch_busy: AtomicBool::new(false),
                 settings_tab: Mutex::new(None),
                 settings: Mutex::new(loaded.clone()),
                 profile: Mutex::new(profile),
@@ -2237,6 +2254,10 @@ pub fn run() {
             delete_chat_session,
             clear_session_history,
             capture_and_solve,
+            screenshot_batch::add_screenshot_to_batch,
+            screenshot_batch::send_screenshot_batch,
+            screenshot_batch::clear_screenshot_batch,
+            screenshot_batch::screenshot_batch_count,
             ask_ai_prompt,
             cancel_answer,
             solve_dropped_file,

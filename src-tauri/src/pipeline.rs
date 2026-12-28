@@ -186,7 +186,7 @@ pub struct PromptRunInput {
     pub use_personal_context: bool,
     pub request_id: String,
     pub prompt: String,
-    pub image_jpeg: Option<Vec<u8>>,
+    pub images_jpeg: Vec<Vec<u8>>,
     pub history_override: Option<Vec<ChatMessage>>,
 }
 
@@ -708,7 +708,7 @@ impl PipelineRuntime {
             system_prompt: sys_prompt,
             history,
             user_prompt: question.to_owned(),
-            image_jpeg: input.image_jpeg,
+            images_jpeg: input.images_jpeg,
             web_search: research.is_some(),
             mcq,
         };
@@ -783,6 +783,38 @@ impl PipelineRuntime {
                 skip_if_unchanged,
             );
             Err("Screen capture implemented on Windows and macOS".to_string())
+        }
+    }
+
+    pub(crate) fn capture_batch_page(
+        scale: f64,
+        include_ocr: bool,
+        existing_hashes: &[[u8; 32]],
+    ) -> Result<crate::screenshot_batch::ScreenshotPage, String> {
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        {
+            let frame =
+                PlatformScreenGrabber::with_scale_and_origin(scale, None).capture_screen(None)?;
+            let hash = frame_fingerprint(&frame.rgba);
+            if existing_hashes.contains(&hash) {
+                return Err("That view is already in the set. Scroll and try again.".into());
+            }
+            let jpeg = encode_frame_jpeg(&frame, 2048, 85)?;
+            let ocr = if include_ocr {
+                PlatformOcrEngine
+                    .extract_text(&frame)
+                    .ok()
+                    .map(|ocr| ocr.text.chars().take(4000).collect())
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            Ok(crate::screenshot_batch::ScreenshotPage { hash, jpeg, ocr })
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            let _ = (scale, include_ocr, existing_hashes);
+            Err("Screen capture is available on Windows and macOS.".into())
         }
     }
 

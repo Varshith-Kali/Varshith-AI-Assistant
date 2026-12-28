@@ -48,7 +48,7 @@ pub async fn test_route(
         system_prompt: TEST_SYSTEM_PROMPT.to_string(),
         history: Vec::new(),
         user_prompt: TEST_PROMPT.to_string(),
-        image_jpeg: None,
+        images_jpeg: Vec::new(),
         web_search: false,
         mcq: false,
     };

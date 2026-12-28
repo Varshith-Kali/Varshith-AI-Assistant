@@ -124,8 +124,8 @@ where
     if raw_candidates.is_empty() {
         return Err("No AI providers configured".to_string());
     }
-    let (mut task, modality) = classify_task(&req.user_prompt, req.image_jpeg.is_some());
-    if req.mcq && req.image_jpeg.is_none() {
+    let (mut task, modality) = classify_task(&req.user_prompt, !req.images_jpeg.is_empty());
+    if req.mcq && req.images_jpeg.is_empty() {
         task = TaskKind::FastText;
     }
     if groq_reasoning_enabled

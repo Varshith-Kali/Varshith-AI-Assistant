@@ -6,6 +6,8 @@
     Crop,
     EyeOff,
     GripVertical,
+    Images,
+    Send,
     Info,
     MessageSquare,
     Mic,
@@ -16,7 +18,7 @@
     X,
   } from 'lucide-svelte';
   import DropdownMenu from '../components/DropdownMenu.svelte';
-  import { BUILTIN_SKILLS, CODING_LANGUAGES, findSkill } from '../lib/catalog';
+  import { ADD_SCREENSHOT_SHORTCUT, BUILTIN_SKILLS, CODING_LANGUAGES, SEND_SCREENSHOTS_SHORTCUT, findSkill } from '../lib/catalog';
   import { handleDragRegionMouseDown } from '../lib/drag';
   import { getOsLabels } from '../lib/platform';
   import { errorNeedsSettingsAction } from '../lib/readiness';
@@ -35,6 +37,9 @@
     collapsePopoversTick?: number;
     updateState?: AppUpdateState | null;
     onSnap: () => void;
+    screenshotCount?: number;
+    screenshotBatchBusy?: boolean;
+    onScreenshotBatch?: (action: 'add' | 'send' | 'clear') => void;
     onSnip: () => void;
     onToggleMic: () => void;
     onCycleAudioMode: (mode: AudioSourceMode) => void;
@@ -62,6 +67,9 @@
     collapsePopoversTick = 0,
     updateState = null,
     onSnap,
+    screenshotCount = 0,
+    screenshotBatchBusy = false,
+    onScreenshotBatch,
     onSnip,
     onToggleMic,
     onCycleAudioMode,
@@ -217,6 +225,27 @@
       >
         <Crop class="w-3.5 h-3.5" />
       </button>
+      {#if onScreenshotBatch}
+        <button type="button" aria-label="Add screenshot" title={`Add screenshot to set (${ADD_SCREENSHOT_SHORTCUT})`}
+          disabled={screenshotBatchBusy}
+          onclick={() => onScreenshotBatch?.('add')}
+          class="inline-flex items-center gap-1 rounded-lg p-1.5 hover:bg-white/10 disabled:opacity-50">
+          <Images class="w-3.5 h-3.5" />
+          {#if screenshotCount}<span class="text-[10px]" aria-live="polite">{screenshotCount}</span>{/if}
+        </button>
+        {#if screenshotCount}
+          <button type="button" aria-label="Send screenshot set" title={`Send screenshot set (${SEND_SCREENSHOTS_SHORTCUT})`}
+            disabled={screenshotBatchBusy} onclick={() => onScreenshotBatch?.('send')}
+            class="rounded-lg p-1.5 text-emerald-300 hover:bg-white/10 disabled:opacity-50">
+            <Send class="w-3.5 h-3.5" />
+          </button>
+          <button type="button" aria-label="Clear screenshot set" title="Clear screenshot set"
+            disabled={screenshotBatchBusy} onclick={() => onScreenshotBatch?.('clear')}
+            class="rounded-lg p-1.5 hover:bg-white/10 disabled:opacity-50">
+            <X class="w-3 h-3" />
+          </button>
+        {/if}
+      {/if}
     </div>
 
     <div class="h-4 w-px bg-white/10 shrink-0"></div>

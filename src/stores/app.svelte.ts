@@ -348,6 +348,21 @@ export function createHudClient() {
     onShortcutSnap(cb: () => void) {
       return listen('hud:shortcut-snap', () => cb());
     },
+    onShortcutCaptureBatch(cb: (action: 'capture_batch_add' | 'capture_batch_send') => void) {
+      return listen<'capture_batch_add' | 'capture_batch_send'>('hud:shortcut-capture-batch', (event) => cb(event.payload));
+    },
+    screenshotBatchCount() {
+      return invoke<number>('screenshot_batch_count');
+    },
+    addScreenshotToBatch() {
+      return invoke<number>('add_screenshot_to_batch');
+    },
+    sendScreenshotBatch() {
+      return invoke<void>('send_screenshot_batch', { requestId: crypto.randomUUID() });
+    },
+    clearScreenshotBatch() {
+      return invoke<void>('clear_screenshot_batch');
+    },
     onShortcutMic(cb: () => void) {
       return listen('hud:shortcut-mic', () => cb());
     },

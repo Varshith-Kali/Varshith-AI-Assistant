@@ -19,7 +19,7 @@ pub struct InferenceRequest {
     pub system_prompt: String,
     pub history: Vec<ChatMessage>,
     pub user_prompt: String,
-    pub image_jpeg: Option<Vec<u8>>,
+    pub images_jpeg: Vec<Vec<u8>>,
     pub web_search: bool,
     pub mcq: bool,
 }
@@ -207,7 +207,7 @@ where
                 }));
             }
             let mut user_parts = vec![json!({ "text": req.user_prompt })];
-            if let Some(jpeg) = &req.image_jpeg {
+            for jpeg in &req.images_jpeg {
                 user_parts.push(json!({
                     "inline_data": {
                         "mime_type": "image/jpeg",
@@ -243,13 +243,14 @@ where
                     "content": msg.text
                 }));
             }
-            let user_content = if let Some(jpeg) = &req.image_jpeg {
-                json!([
-                    { "type": "image", "source": { "type": "base64", "media_type": "image/jpeg", "data": BASE64.encode(jpeg) } },
-                    { "type": "text", "text": req.user_prompt }
-                ])
-            } else {
+            let user_content = if req.images_jpeg.is_empty() {
                 json!(req.user_prompt)
+            } else {
+                let mut parts: Vec<_> = req.images_jpeg.iter().map(|jpeg| json!({
+                    "type": "image", "source": { "type": "base64", "media_type": "image/jpeg", "data": BASE64.encode(jpeg) }
+                })).collect();
+                parts.push(json!({ "type": "text", "text": req.user_prompt }));
+                json!(parts)
             };
             messages.push(json!({ "role": "user", "content": user_content }));
 
@@ -279,13 +280,14 @@ where
             for msg in &req.history {
                 messages.push(json!({ "role": msg.role, "content": msg.text }));
             }
-            let user_content = if let Some(jpeg) = &req.image_jpeg {
-                json!([
-                    { "type": "text", "text": req.user_prompt },
-                    { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{}", BASE64.encode(jpeg)) } }
-                ])
-            } else {
+            let user_content = if req.images_jpeg.is_empty() {
                 json!(req.user_prompt)
+            } else {
+                let mut parts = vec![json!({ "type": "text", "text": req.user_prompt })];
+                parts.extend(req.images_jpeg.iter().map(|jpeg| json!({
+                    "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{}", BASE64.encode(jpeg)) }
+                })));
+                json!(parts)
             };
             messages.push(json!({ "role": "user", "content": user_content }));
 
@@ -300,7 +302,7 @@ where
                 payload["tools"] = json!([{ "type": "browser_search" }]);
             } else if provider == LlmProviderId::Groq
                 && model == "qwen/qwen3.8-27b"
-                && req.image_jpeg.is_none()
+                && req.images_jpeg.is_empty()
                 && !req.web_search
                 && (req.mcq || classify_task(&req.user_prompt, false).0 == TaskKind::FastText)
             {
@@ -852,7 +854,7 @@ mod tests {
             system_prompt: "You are helpful.".into(),
             history: Vec::new(),
             user_prompt: "Explain sharding".into(),
-            image_jpeg: None,
+            images_jpeg: Vec::new(),
             web_search: false,
             mcq: false,
         }

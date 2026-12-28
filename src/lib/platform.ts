@@ -1,4 +1,4 @@
-import { SNAP_SHORTCUT_LABEL, type ShortcutMeta } from './catalog';
+import { ADD_SCREENSHOT_SHORTCUT, SEND_SCREENSHOTS_SHORTCUT, SNAP_SHORTCUT_LABEL, type ShortcutMeta } from './catalog';
 
 export interface MacosPermissionsStatus {
   screenRecording: boolean;
@@ -67,6 +67,8 @@ export function getGlobalShortcutsForOs(os?: string | null): readonly ShortcutMe
   const labels = getOsLabels(os);
   return [
     { keys: labels.snapKey, action: 'Snap full screen & solve' },
+    { keys: ADD_SCREENSHOT_SHORTCUT, action: 'Add screenshot to set' },
+    { keys: SEND_SCREENSHOTS_SHORTCUT, action: 'Send screenshot set' },
     { keys: labels.snipKey, action: 'Snip screen area & solve' },
     { keys: labels.hideKey, action: 'Hide / show OpenCluely' },
     { keys: labels.clickThroughKey, action: 'Click through overlay toggle' },

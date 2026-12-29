@@ -11,7 +11,9 @@ const LONG_TEXT =
 function captionFor(
   line: TranscriptLine,
   onSolveTranscript = vi.fn(),
-  microphoneTranscript?: TranscriptLine
+  microphoneTranscript?: TranscriptLine,
+  lastCompleted?: TranscriptLine,
+  aiBlockedReason?: string
 ) {
   const target = document.createElement('div');
   document.body.appendChild(target);
@@ -23,6 +25,8 @@ function captionFor(
       activeIndex: 0,
       liveTranscript: line,
       microphoneTranscript,
+      lastCompleted,
+      aiBlockedReason,
       listening: true,
       onChangeIndex: vi.fn(),
       onSubmitFollowUp: vi.fn(),
@@ -58,6 +62,34 @@ describe('AnswerDeck live caption', () => {
     });
     expect(caption.style.direction).toBe('rtl');
     expect(caption.title).toBe(LONG_TEXT);
+    cleanup();
+  });
+
+  it('keeps the last completed question separate from a live draft', () => {
+    const solve = vi.fn();
+    const line: TranscriptLine = { id: 'live-2', speaker: 'interviewer', text: 'How about Docker?', timestamp: 2, isFinal: false };
+    const previous = { ...line, id: 'turn-1', text: 'What is Kubernetes?', isFinal: true };
+    const { target, cleanup } = captionFor(line, solve, undefined, previous);
+    const button = (label: string) => [...target.querySelectorAll('button')].find(b => b.textContent?.trim() === label)!;
+    expect(solve).not.toHaveBeenCalled();
+    button('Answer draft').click();
+    expect(solve).toHaveBeenCalledExactlyOnceWith(line.text);
+    flushSync(() => button('Review last').click());
+    expect(solve).toHaveBeenCalledTimes(1);
+    flushSync(() => button('Answer').click());
+    expect(solve).toHaveBeenLastCalledWith(previous.text);
+    cleanup();
+  });
+
+  it('blocks sending when the provider is unavailable', () => {
+    const solve = vi.fn();
+    const { target, cleanup } = captionFor({
+      id: 'turn-3', speaker: 'interviewer', text: LONG_TEXT, timestamp: 1, isFinal: true,
+    }, solve, undefined, undefined, 'Missing key');
+    const button = target.querySelector<HTMLButtonElement>('button[title="Missing key"]')!;
+    expect(button.disabled).toBe(true);
+    button.click();
+    expect(solve).not.toHaveBeenCalled();
     cleanup();
   });
 

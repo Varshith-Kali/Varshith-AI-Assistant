@@ -39,6 +39,7 @@
     entries: AnswerEntry[];
     activeIndex: number;
     liveTranscript: TranscriptLine | null;
+    lastCompleted?: TranscriptLine | null;
     microphoneTranscript?: TranscriptLine | null;
     listening?: boolean;
     voiceBlockedReason?: string | null;
@@ -78,6 +79,7 @@
     entries,
     activeIndex,
     liveTranscript,
+    lastCompleted,
     microphoneTranscript = null,
     listening = false,
     voiceBlockedReason = null,
@@ -642,7 +644,17 @@
             <bdi>{liveTranscript ? liveTranscript.text : 'Listening for speech... speak or play system audio.'}</bdi>
           </span>
         </div>
-        {#if liveTranscript?.isFinal && liveTranscript.text.trim()}
+        {#if liveTranscript?.text.trim()}
+          {@const current = liveTranscript}
+          {#if !current.isFinal && lastCompleted && lastCompleted.speaker === current.speaker}
+            {@const previous = lastCompleted}
+            <button
+              type="button"
+              class="shrink-0 rounded px-2 py-0.5 text-[10px] text-cyan-100 hover:bg-cyan-500/25"
+              title={previous.text}
+              onclick={() => { transcriptDraft = { text: previous.text, sessionId: activeSessionId }; }}
+            >Review last</button>
+          {/if}
           <div class="flex shrink-0 items-center gap-1">
             <button
               type="button"
@@ -654,14 +666,14 @@
             >Edit</button>
             <button
               type="button"
-              aria-disabled={Boolean(aiBlockedReason)}
-              onclick={() => onSolveTranscript(liveTranscript.text)}
+              disabled={Boolean(aiBlockedReason)}
+              onclick={() => onSolveTranscript(current.text)}
               class="shrink-0 rounded px-2 py-0.5 text-[10px] font-medium {aiBlockedReason
                 ? 'bg-rose-500/20 text-rose-200 opacity-65 cursor-not-allowed'
                 : 'bg-cyan-500/25 hover:bg-cyan-500/40 text-cyan-100 cursor-pointer'}"
-              title={aiBlockedReason ?? 'Send transcript to AI'}
+              title={aiBlockedReason ?? (current.isFinal ? 'Send transcript to AI' : 'Send current draft before speech ends')}
             >
-              Answer
+              {current.isFinal ? 'Answer' : 'Answer draft'}
             </button>
           </div>
         {/if}

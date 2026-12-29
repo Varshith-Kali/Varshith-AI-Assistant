@@ -91,6 +91,7 @@
   let githubStatsRequested = false;
   let microphoneTranscript = $state<TranscriptLine | null>(null);
   let speakerTranscript = $state<TranscriptLine | null>(null);
+  let lastCompleted = $state<TranscriptLine | null>(null);
   const liveTranscript = $derived(
     settings.audioSourceMode === 'mic'
       ? microphoneTranscript
@@ -99,6 +100,7 @@
         : speakerTranscript
   );
   function resetVoiceTranscripts() {
+    lastCompleted = null;
     speakerTranscript = null;
     microphoneTranscript = null;
   }
@@ -482,6 +484,8 @@
       }),
       hud.onTranscriptLine((line) => {
         if (line.sessionId && line.sessionId !== activeChatId) return;
+        const questionSource = settings.audioSourceMode === 'mic' ? 'you' : 'interviewer';
+        if (line.isFinal && line.speaker === questionSource && line.text.trim()) lastCompleted = line;
         if (line.speaker === 'interviewer') speakerTranscript = line;
         else microphoneTranscript = line;
       }),
@@ -712,6 +716,7 @@
     {entries}
     {activeIndex}
     {liveTranscript}
+    {lastCompleted}
     {microphoneTranscript}
     {listening}
     {voiceBlockedReason}

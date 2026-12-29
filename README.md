@@ -34,6 +34,10 @@ In **Settings > Audio & Whisper**, choose **System Audio Only** for the other si
 
 For English, start with local Whisper Base English and enable live captions. In **Speech vocabulary**, choose a preset when the field is empty, then edit the comma-separated terms for the call. Clear the field to switch presets. A focused list often works better for uncommon acronyms. Hints can also bias unrelated speech. Check names and technical terms before relying on a transcript.
 
+Choose **Answer** after a question finishes, or **Edit** to correct the transcript first. While someone is speaking, **Answer draft** sends the words currently shown, which may still change. Use **Review last** to open the previous completed question while the next one is being transcribed. Reviewing a question does not send it.
+
+See the [voice and answer validation report](reports/live-voice-validation.md) for measured response times and known limitations.
+
 ## What It Is
 
 This general-purpose edition of [OpenCluely V2](https://github.com/TechyCSR/OpenCluely) is an open-source desktop assistant for interview practice, live debugging, meetings, and everyday development. New installations start with an empty profile.

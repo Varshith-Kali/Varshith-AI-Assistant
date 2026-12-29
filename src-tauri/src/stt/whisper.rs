@@ -124,6 +124,53 @@ fn decoder_loop(text: &str) -> bool {
     })
 }
 
+// Only correct observed spelling variants when the user requested this
+// vocabulary and the adjoining words disambiguate the term.
+fn normalize_hinted_terms(text: &str, hints: &str) -> String {
+    let hinted = |term: &str| {
+        hints
+            .split(',')
+            .any(|h| h.trim().eq_ignore_ascii_case(term))
+    };
+    let owasp = hinted("OWASP");
+    let agentic = hinted("agentic AI");
+    if !owasp && !agentic {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut words = text.split_whitespace();
+    let mut rest = text;
+    while let Some(word) = words.next() {
+        let mut next = words.clone();
+        let following = next.next().unwrap_or_default();
+        let clean = |c: char| c.is_ascii_punctuation();
+        let replacement = if owasp
+            && (word.eq_ignore_ascii_case("OWAS") || word.eq_ignore_ascii_case("OWOS"))
+            && following.eq_ignore_ascii_case("top")
+            && next.next().is_some_and(|n| {
+                matches!(
+                    n.trim_end_matches(clean).to_ascii_lowercase().as_str(),
+                    "10" | "ten"
+                )
+            }) {
+            "OWASP"
+        } else if agentic
+            && word.eq_ignore_ascii_case("agentik")
+            && following.trim_end_matches(clean).eq_ignore_ascii_case("AI")
+        {
+            "agentic"
+        } else {
+            word
+        };
+        let start = rest.len() - rest.trim_start().len();
+        out.push_str(&rest[..start]);
+        out.push_str(replacement);
+        rest = &rest[start + word.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Whisper encodes a padded window, even for a short question. The Base
 /// model's 768-frame window leaves 3.36 seconds of padding for 12 seconds
 /// of speech. Longer turns and the larger models use the full window.
@@ -355,7 +402,7 @@ impl WhisperEngine {
         if is_whisper_hallucination(&out) {
             return Ok(String::new());
         }
-        Ok(out.trim().to_string())
+        Ok(normalize_hinted_terms(out.trim(), vocabulary))
     }
 
     pub async fn download_model<F>(
@@ -584,6 +631,31 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hinted_spelling_requires_matching_context() {
+        let hints = "agentic AI, OWASP";
+        assert_eq!(
+            normalize_hinted_terms("Explain OWOS Top 10?", hints),
+            "Explain OWASP Top 10?"
+        );
+        assert_eq!(
+            normalize_hinted_terms("OWAS  top ten and agentik AI.", hints),
+            "OWASP  top ten and agentic AI."
+        );
+        for s in [
+            "OWAS model",
+            "OWOS Top 100",
+            "agentik product",
+            "OWAS Top 10x",
+        ] {
+            assert_eq!(normalize_hinted_terms(s, hints), s);
+        }
+        assert_eq!(
+            normalize_hinted_terms("OWOS Top 10", "Python"),
+            "OWOS Top 10"
+        );
+    }
 
     #[test]
     fn detects_only_sustained_whole_transcript_loops() {

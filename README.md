@@ -28,6 +28,12 @@ https://github.com/user-attachments/assets/896a7140-1e85-405d-bfbe-e05c9f3a816b
 
 ---
 
+## Transcribing a call on Windows
+
+In **Settings > Audio & Whisper**, choose **System Audio Only** for the other side of a call. Keep the meeting app on the same output device as Windows. Use **Both** if you also want your microphone transcribed. Get consent before transcribing calls.
+
+For English, start with local Whisper Base English and enable live captions. In **Speech vocabulary**, choose a preset when the field is empty, then edit the comma-separated terms for the call. Clear the field to switch presets. A focused list often works better for uncommon acronyms. Hints can also bias unrelated speech. Check names and technical terms before relying on a transcript.
+
 ## What It Is
 
 This general-purpose edition of [OpenCluely V2](https://github.com/TechyCSR/OpenCluely) is an open-source desktop assistant for interview practice, live debugging, meetings, and everyday development. New installations start with an empty profile.

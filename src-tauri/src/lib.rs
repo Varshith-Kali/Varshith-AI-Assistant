@@ -1029,6 +1029,7 @@ async fn dispatch_answer_prompt(
         PromptRunInput {
             screenshot_set: req.screenshot_set,
             allow_web_search: req.source == "chat" && req.images_jpeg.is_empty(),
+            voice_input: req.source == "voice",
             use_personal_context: matches!(req.source.as_str(), "chat" | "voice"),
             request_id: req.request_id,
             prompt: req.prompt,

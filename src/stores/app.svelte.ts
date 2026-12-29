@@ -47,6 +47,7 @@ export const defaultSettings: AppSettings = {
   personalKbEnabled: false,
   groqReasoningEnabled: false,
   audioSourceMode: 'dual',
+  useCommunicationsOutput: false,
   sttEngine: 'local_whisper',
   whisperModel: 'small.q5_0',
   geminiLiveModel: 'gemini-3.5-transcribe-live',

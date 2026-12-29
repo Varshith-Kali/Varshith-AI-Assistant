@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
-use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+use whisper_rs::{
+    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
+};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -105,6 +107,39 @@ pub fn model_metadata(id: WhisperModelId) -> (&'static str, &'static str, u32) {
     }
 }
 
+// Whole-output loops can occur when a hint overwhelms weak audio.
+// Preserve normal hesitations and repetition embedded in real sentences.
+fn decoder_loop(text: &str) -> bool {
+    let words: Vec<_> = text
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| c.is_ascii_punctuation()))
+        .filter(|w| !w.is_empty())
+        .collect();
+    (1..=3).any(|period| {
+        words.len() >= (period * 4).max(8)
+            && words
+                .iter()
+                .enumerate()
+                .all(|(i, w)| w.eq_ignore_ascii_case(words[i % period]))
+    })
+}
+
+/// Whisper encodes a padded window, even for a short question. The Base
+/// model's 768-frame window leaves 3.36 seconds of padding for 12 seconds
+/// of speech. Longer turns and the larger models use the full window.
+fn audio_context(model_id: WhisperModelId, sample_count: usize, is_final: bool) -> i32 {
+    if model_id != WhisperModelId::BaseEnQ5 {
+        return 0;
+    }
+    if !is_final && sample_count <= 7 * 16_000 {
+        return 512;
+    }
+    if sample_count <= 12 * 16_000 {
+        return 768;
+    }
+    0
+}
+
 fn should_unload_after_idle(elapsed: Duration, threshold: Duration) -> bool {
     elapsed >= threshold
 }
@@ -112,6 +147,7 @@ fn should_unload_after_idle(elapsed: Duration, threshold: Duration) -> bool {
 struct LoadedWhisper {
     model_id: WhisperModelId,
     ctx: WhisperContext,
+    state: WhisperState,
     last_used: Instant,
 }
 
@@ -135,6 +171,26 @@ impl WhisperEngine {
     pub fn model_path(&self, id: WhisperModelId) -> PathBuf {
         let (filename, _, _) = model_metadata(id);
         self.models_dir.join(filename)
+    }
+
+    pub fn select_model_for_language(
+        &self,
+        selected: WhisperModelId,
+        language: &str,
+    ) -> Result<WhisperModelId, String> {
+        if selected != WhisperModelId::BaseEnQ5
+            || matches!(
+                language.trim().to_ascii_lowercase().as_str(),
+                "en" | "english"
+            )
+        {
+            return Ok(selected);
+        }
+
+        [WhisperModelId::SmallQ5, WhisperModelId::LargeV3TurboQ5]
+            .into_iter()
+            .find(|model| self.model_path(*model).is_file())
+            .ok_or_else(|| "Base Whisper supports English. Download Small or Large v3 Turbo for other languages or automatic detection.".to_string())
     }
 
     pub fn list_models(&self) -> Vec<WhisperModelSpec> {
@@ -207,9 +263,13 @@ impl WhisperEngine {
             let params = WhisperContextParameters::default();
             let ctx = WhisperContext::new_with_params(&path, params)
                 .map_err(|e| format!("failed loading whisper GGML model: {e}"))?;
+            let state = ctx
+                .create_state()
+                .map_err(|e| format!("failed creating whisper state: {e}"))?;
             *guard = Some(LoadedWhisper {
                 model_id,
                 ctx,
+                state,
                 last_used: Instant::now(),
             });
         }
@@ -219,70 +279,79 @@ impl WhisperEngine {
             .ok_or_else(|| "whisper context missing".to_string())?;
         active.last_used = Instant::now();
 
-        let mut state = active
-            .ctx
-            .create_state()
-            .map_err(|e| format!("failed creating whisper state: {e}"))?;
+        let mut decode = |use_hints: bool| -> Result<String, String> {
+            let strategy = if is_final {
+                SamplingStrategy::BeamSearch {
+                    beam_size: 3,
+                    patience: 1.0,
+                }
+            } else {
+                SamplingStrategy::Greedy { best_of: 1 }
+            };
+            let prompt_tokens = if !use_hints || vocabulary.is_empty() {
+                Vec::new()
+            } else {
+                active.ctx.tokenize(vocabulary, 224).unwrap_or_default()
+            };
+            let mut params = FullParams::new(strategy);
+            let threads = std::thread::available_parallelism()
+                .map(|n| n.get().clamp(2, 8) as i32)
+                .unwrap_or(4);
+            params.set_n_threads(threads);
+            params.set_audio_ctx(audio_context(model_id, samples_16khz.len(), is_final));
+            params.set_print_special(false);
+            params.set_print_progress(false);
+            params.set_print_realtime(false);
+            params.set_print_timestamps(false);
+            params.set_no_context(true);
+            params.set_suppress_blank(true);
 
-        let strategy = if is_final {
-            SamplingStrategy::BeamSearch {
-                beam_size: 3,
-                patience: 1.0,
+            let language = whisper_language(language);
+            // detect_language must stay false: when true, whisper.cpp stops right after
+            // detecting the language and returns no text. A None language alone makes
+            // whisper.cpp detect the language and then transcribe.
+            params.set_detect_language(false);
+            params.set_language(language.as_deref());
+            if !prompt_tokens.is_empty() {
+                params.set_tokens(&prompt_tokens);
             }
-        } else {
-            SamplingStrategy::Greedy { best_of: 1 }
-        };
-        let prompt_tokens = if vocabulary.is_empty() {
-            Vec::new()
-        } else {
-            active.ctx.tokenize(vocabulary, 224).unwrap_or_default()
-        };
-        let mut params = FullParams::new(strategy);
-        let threads = std::thread::available_parallelism()
-            .map(|n| n.get().clamp(2, 8) as i32)
-            .unwrap_or(4);
-        params.set_n_threads(threads);
-        params.set_print_special(false);
-        params.set_print_progress(false);
-        params.set_print_realtime(false);
-        params.set_print_timestamps(false);
-        params.set_no_context(true);
-        params.set_suppress_blank(true);
 
-        let language = whisper_language(language);
-        // detect_language must stay false: when true, whisper.cpp stops right after
-        // detecting the language and returns no text. A None language alone makes
-        // whisper.cpp detect the language and then transcribe.
-        params.set_detect_language(false);
-        params.set_language(language.as_deref());
-        if !prompt_tokens.is_empty() {
-            params.set_tokens(&prompt_tokens);
-        }
+            active
+                .state
+                .full(params, samples_16khz)
+                .map_err(|e| format!("whisper transcription failed: {e}"))?;
 
-        state
-            .full(params, samples_16khz)
-            .map_err(|e| format!("whisper transcription failed: {e}"))?;
-
-        let mut out = String::new();
-        for seg in state.as_iter() {
-            // A decoder can confidently spell text even when its acoustic pass strongly
-            // identifies the segment as silence. Vocabulary hints can amplify that effect.
-            if seg.no_speech_probability() >= 0.75 {
-                continue;
-            }
-            if let Ok(text) = seg.to_str() {
-                let piece = text.trim();
-                if !piece.is_empty() {
-                    if !out.is_empty() {
-                        out.push(' ');
+            let mut out = String::new();
+            for seg in active.state.as_iter() {
+                // A decoder can confidently spell text even when its acoustic pass strongly
+                // identifies the segment as silence. Vocabulary hints can amplify that effect.
+                if seg.no_speech_probability() >= 0.75 {
+                    continue;
+                }
+                if let Ok(text) = seg.to_str() {
+                    let piece = text.trim();
+                    if !piece.is_empty() {
+                        if !out.is_empty() {
+                            out.push(' ');
+                        }
+                        out.push_str(piece);
                     }
-                    out.push_str(piece);
                 }
             }
-        }
-        drop(state);
-        active.last_used = Instant::now();
+            active.last_used = Instant::now();
 
+            Ok(out)
+        };
+        let mut out = decode(true)?;
+        if decoder_loop(&out) {
+            if !is_final || vocabulary.is_empty() {
+                return Ok(String::new());
+            }
+            out = decode(false)?;
+            if decoder_loop(&out) {
+                return Ok(String::new());
+            }
+        }
         if is_whisper_hallucination(&out) {
             return Ok(String::new());
         }
@@ -517,6 +586,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn detects_only_sustained_whole_transcript_loops() {
+        assert!(decoder_loop("No, no, no, no, no, no, no, no."));
+        assert!(decoder_loop(
+            "Agentic AI, agentic AI, agentic AI, agentic AI."
+        ));
+        assert!(!decoder_loop(
+            "No, no, no, I mean how does agentic AI work?"
+        ));
+        assert!(!decoder_loop("AI AI AI"));
+        assert!(!decoder_loop(""));
+    }
+
+    #[test]
     fn download_control_pause_resume_and_cancel_state_transitions() {
         let ctrl = DownloadControl::default();
         ctrl.reset_for_start();
@@ -560,6 +642,42 @@ mod tests {
         engine.unload_if_idle();
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shorter_encoder_window_leaves_room_for_the_full_utterance() {
+        assert_eq!(
+            audio_context(WhisperModelId::BaseEnQ5, 12 * 16_000, true),
+            768
+        );
+        assert_eq!(
+            audio_context(WhisperModelId::BaseEnQ5, 12 * 16_000 + 1, true),
+            0
+        );
+        assert_eq!(audio_context(WhisperModelId::SmallQ5, 16_000, false), 0);
+        assert_eq!(
+            audio_context(WhisperModelId::BaseEnQ5, 7 * 16_000, false),
+            512
+        );
+    }
+
+    #[test]
+    fn base_uses_an_installed_multilingual_model_for_other_languages() {
+        let dir =
+            std::env::temp_dir().join(format!("opencluely-model-language-{}", std::process::id()));
+        let engine = WhisperEngine::new(dir.clone());
+        let base = WhisperModelId::BaseEnQ5;
+        let small = WhisperModelId::SmallQ5;
+        assert_eq!(engine.select_model_for_language(base, "en").unwrap(), base);
+        assert!(engine.select_model_for_language(base, "auto").is_err());
+        std::fs::File::create(engine.model_path(small)).unwrap();
+        assert_eq!(engine.select_model_for_language(base, "te").unwrap(), small);
+        assert_eq!(
+            engine.select_model_for_language(base, "auto").unwrap(),
+            small
+        );
+        std::fs::remove_file(engine.model_path(small)).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

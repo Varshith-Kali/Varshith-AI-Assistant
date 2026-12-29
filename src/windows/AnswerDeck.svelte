@@ -39,6 +39,7 @@
     entries: AnswerEntry[];
     activeIndex: number;
     liveTranscript: TranscriptLine | null;
+    microphoneTranscript?: TranscriptLine | null;
     listening?: boolean;
     voiceBlockedReason?: string | null;
     aiBlockedReason?: string | null;
@@ -77,6 +78,7 @@
     entries,
     activeIndex,
     liveTranscript,
+    microphoneTranscript = null,
     listening = false,
     voiceBlockedReason = null,
     aiBlockedReason = null,
@@ -250,7 +252,7 @@
 
   // Append finalized microphone speech into the chat input box for effortless voice follow-ups.
   $effect(() => {
-    const line = liveTranscript;
+    const line = microphoneTranscript ?? liveTranscript;
     if (!line || !line.isFinal || line.speaker !== 'you') return;
     if (line.id === lastDictatedId) return;
     lastDictatedId = line.id;

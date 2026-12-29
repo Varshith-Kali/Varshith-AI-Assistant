@@ -76,6 +76,8 @@ pub struct AppSettings {
     pub coding_language: String,
     pub active_skill: String,
     pub audio_source_mode: AudioSourceMode,
+    #[serde(default)]
+    pub use_communications_output: bool,
     pub stt_engine: SttEngineMode,
     pub whisper_model: WhisperModelId,
     /// Live API model for the Gemini Live voice engine.
@@ -124,6 +126,7 @@ impl AppSettings {
             || self.whisper_language != other.whisper_language
             || self.voice_vocabulary != other.voice_vocabulary
             || self.audio_source_mode != other.audio_source_mode
+            || self.use_communications_output != other.use_communications_output
             || self.vad_silence_ms != other.vad_silence_ms
             || self.live_captions != other.live_captions
     }
@@ -135,6 +138,7 @@ impl Default for AppSettings {
             coding_language: "python".to_string(),
             active_skill: "auto".to_string(),
             audio_source_mode: AudioSourceMode::Dual,
+            use_communications_output: false,
             stt_engine: SttEngineMode::LocalWhisper,
             whisper_model: WhisperModelId::SmallQ5,
             gemini_live_model: default_gemini_live_model(),

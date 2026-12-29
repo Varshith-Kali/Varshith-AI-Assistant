@@ -33,6 +33,18 @@ export function checkVoiceReadiness(
   switch (settings.sttEngine) {
     case 'local_whisper': {
       if (whisperModels.length > 0) {
+        const english = ['en', 'english'].includes(settings.whisperLanguage.trim().toLowerCase());
+        if (settings.whisperModel === 'base.en.q5_1' && !english) {
+          if (whisperModels.some((model) => model.id !== 'base.en.q5_1' && model.installed)) {
+            return READY_STATUS;
+          }
+          return {
+            ready: false,
+            shortReason: 'Multilingual model needed',
+            message: 'Download Small or Large v3 Turbo for other languages or automatic detection.',
+            needsSettings: true,
+          };
+        }
         const spec = whisperModels.find((m) => m.id === settings.whisperModel);
         if (!spec?.installed) {
           return {

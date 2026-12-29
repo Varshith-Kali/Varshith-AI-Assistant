@@ -751,20 +751,57 @@
             {/if}
           </div>
 
+          {#if draft.sttEngine === 'local_whisper'}
+            <div class="space-y-1.5">
+              <label for="speech-language" class="font-medium">Speech language</label>
+              <input
+                id="speech-language"
+                list="speech-language-codes"
+                value={draft.whisperLanguage}
+                placeholder="en or auto"
+                onchange={(event) => {
+                  const next = clonePlain(draft);
+                  next.whisperLanguage = event.currentTarget.value.trim() || 'auto';
+                  commit(next);
+                }}
+                class="w-full rounded-md border border-white/10 bg-black/20 px-2.5 py-1.5 text-xs text-slate-100"
+              />
+              <datalist id="speech-language-codes">
+                <option value="en">English</option>
+                <option value="auto">Automatic detection</option>
+                <option value="hi">Hindi</option>
+                <option value="te">Telugu</option>
+                <option value="ta">Tamil</option>
+                <option value="es">Spanish</option>
+                <option value="fr">French</option>
+              </datalist>
+              <span class="block text-[11px] text-slate-400">
+                Enter a Whisper language code or auto. Small or Large v3 Turbo handles languages beyond English.
+              </span>
+            </div>
+          {/if}
+
           {#if draft.sttEngine === 'local_whisper' || draft.sttEngine === 'groq_whisper'}
             <div class="space-y-1.5">
               <div class="flex items-center justify-between gap-2">
                 <label for="speech-vocabulary" class="font-medium">Speech vocabulary</label>
                 {#if draft.whisperLanguage === 'en' && !draft.voiceVocabulary}
-                  <button
-                    type="button"
-                    class="rounded px-1.5 py-0.5 text-[11px] text-emerald-300 hover:bg-emerald-500/10"
-                    onclick={() => {
+                  <select
+                    aria-label="Choose speech vocabulary"
+                    class="max-w-36 rounded bg-zinc-900 px-1.5 py-1 text-xs text-emerald-300"
+                    onchange={(event) => {
                       const next = clonePlain(draft);
-                      next.voiceVocabulary = 'agentic AI, generative AI, LLM, RAG, prompt injection, retrieval-augmented generation';
+                      next.voiceVocabulary = event.currentTarget.value;
                       commit(next);
                     }}
-                  >Use AI terms</button>
+                  >
+                    <option value="">Add terms...</option>
+                    <option value="agentic AI, generative AI, LLM, RAG, prompt injection, AI security, OWASP, OAuth, XSS, SQL injection, Kubernetes, Python, REST API, CI/CD, DevOps">Mixed technical</option>
+                    <option value="agentic AI, generative AI, LLM, RAG, prompt injection, retrieval-augmented generation">AI</option>
+                    <option value="OWASP, OAuth, TLS, SIEM, CVE, XSS, CSRF, SSRF, SQL injection, Burp Suite, Nmap, Wireshark, zero trust, least privilege">Cybersecurity</option>
+                    <option value="agentic AI, LLM, RAG, prompt injection, indirect prompt injection, jailbreak, guardrails, red teaming, model poisoning, data exfiltration, AI security">AI security</option>
+                    <option value="Python, JavaScript, TypeScript, Rust, REST API, GraphQL, SQL, PostgreSQL, Redis, Docker, Kubernetes, GitHub, CI/CD, microservices, DevOps">Software</option>
+                  </select>
                 {/if}
               </div>
               <input
@@ -818,6 +855,20 @@
                 Use Both for your mic and call audio, or System Audio Only for call audio alone. On Windows, system audio follows the default output, including Bluetooth headphones. If your meeting app has its own output setting, set it to System Default.
               </p>
             {/if}
+            {#if platformOs === 'windows' && draft.audioSourceMode !== 'mic'}
+              <label class="flex items-center justify-between gap-4 py-1 text-[11px] text-slate-300">
+                <span>Use the Windows default communications output for calls</span>
+                <input
+                  type="checkbox"
+                  checked={draft.useCommunicationsOutput}
+                  onchange={(e) => commit({
+                    ...clonePlain(draft),
+                    useCommunicationsOutput: e.currentTarget.checked,
+                  })}
+                  class="accent-emerald-400 cursor-pointer"
+                />
+              </label>
+            {/if}
           </div>
 
           <div class="space-y-1.5">
@@ -844,7 +895,7 @@
             </div>
             {#if openInfoKey === 'liveCaptions'}
               <p class="text-[10px] text-emerald-200/90 bg-emerald-500/10 rounded-lg px-2.5 py-1.5">
-                On: the speech engine re-reads the sentence about every second to show live text. Off: each sentence is transcribed once, when it ends, so a local Whisper model does several times less work. Gemini Live streams all audio either way; Off only hides its live words. Applies right away, even while listening.
+                On: show interim text as speech is decoded. Completed speech takes priority when the engine is busy. Off: decode once at the end of each turn. Gemini Live streams all audio either way; Off only hides its live words. Applies right away, even while listening.
               </p>
             {/if}
           </div>
@@ -879,7 +930,7 @@
             </div>
             {#if openInfoKey === 'vadSilence'}
               <p class="text-[10px] text-emerald-200/90 bg-emerald-500/10 rounded-lg px-2.5 py-1.5">
-                Higher values wait longer during natural breathing pauses so a question isn't split into two incomplete parts. Gemini Live also uses it to join short spoken pieces into one question.
+                This is the usual pause before finalizing speech. With live captions on, offline and turn-based engines can wait longer for an unfinished phrase or finalize a clear question sooner.
               </p>
             {/if}
           </div>

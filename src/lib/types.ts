@@ -306,6 +306,7 @@ export interface AppSettings {
   codingLanguage: string;
   activeSkill: string;
   audioSourceMode: AudioSourceMode;
+  useCommunicationsOutput: boolean;
   sttEngine: SttEngineMode;
   whisperModel: WhisperModelId;
   /** Live API model for the Gemini Live voice engine. */

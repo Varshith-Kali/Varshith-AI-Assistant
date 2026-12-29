@@ -4,21 +4,18 @@ use std::path::Path;
 use std::time::Duration;
 use whisper_rs::{WhisperVadContext, WhisperVadContextParams};
 
+const BOUNDARY_PREVIEW_PAUSE_MS: u32 = 160;
+
 pub const SILERO_VAD_MODEL_URL: &str =
     "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin";
 
 const HALLUCINATION_PHRASES: &[&str] = &[
-    "thank you.",
-    "thank you",
     "thanks for watching.",
     "thanks for watching",
     "thank you for watching.",
     "thank you for watching",
     "please subscribe",
     "please subscribe.",
-    "bye.",
-    "bye",
-    "you",
     ".",
     "...",
     "subtitles by the amara.org community",
@@ -26,12 +23,19 @@ const HALLUCINATION_PHRASES: &[&str] = &[
     "(music)",
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnPreview {
+    turn: u64,
+    through_sample: usize,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum TurnAction {
     None,
     EmitPartial {
         source: AudioSourceKind,
         samples: Vec<f32>,
+        preview: TurnPreview,
     },
     FinalizeTurn {
         source: AudioSourceKind,
@@ -189,6 +193,10 @@ pub struct TurnDetector {
     partial_interval_samples: usize,
     pre_roll_samples: usize,
     active: bool,
+    turn: u64,
+    last_voice_end: usize,
+    last_preview_end: usize,
+    preview_pause: Option<(TurnPreview, u32)>,
     onset_samples: usize,
     silence_accum_ms: u32,
     voiced_samples: usize,
@@ -211,6 +219,10 @@ impl TurnDetector {
             partial_interval_samples,
             pre_roll_samples,
             active: false,
+            turn: 0,
+            last_voice_end: 0,
+            last_preview_end: 0,
+            preview_pause: None,
             onset_samples: 0,
             silence_accum_ms: 0,
             voiced_samples: 0,
@@ -225,12 +237,58 @@ impl TurnDetector {
         self.silence_hangover_ms = hangover_ms.clamp(400, 5000);
     }
 
+    fn accepts_preview(&self, preview: TurnPreview) -> bool {
+        self.active
+            && self.turn == preview.turn
+            && self.last_voice_end.saturating_sub(preview.through_sample)
+                <= self.sample_rate as usize * 320 / 1000
+    }
+
+    /// Only a preview covering the current speech can change the pause deadline.
+    pub(crate) fn consider_preview(&mut self, preview: TurnPreview, text: &str) -> bool {
+        if !self.active || self.turn != preview.turn {
+            return false;
+        }
+        if self.accepts_preview(preview) {
+            self.preview_pause =
+                pause_from_preview(self.silence_hangover_ms, text).map(|pause| (preview, pause));
+        }
+        true
+    }
+
+    fn effective_pause_ms(&self) -> u32 {
+        let baseline = self.silence_hangover_ms;
+        let pause = self
+            .preview_pause
+            .filter(|(preview, _)| self.accepts_preview(*preview))
+            .map_or(baseline, |(_, pause)| pause);
+        // Short previews often put a question mark midway through a thought.
+        // Keep a modest grace period for those turns at normal pause settings.
+        if baseline >= 1500
+            && self.last_preview_end > 0
+            && self.voiced_samples < self.sample_rate as usize * 2
+        {
+            return pause.max((baseline + 600).min(5000));
+        }
+        pause
+    }
+
     /// Feeds one PCM frame (`~32ms` recommended) and returns a live partial or finalized turn.
     pub fn push_frame(
         &mut self,
         source: AudioSourceKind,
         samples: &[f32],
         speech_prob: f32,
+    ) -> TurnAction {
+        self.push_frame_with_captions(source, samples, speech_prob, true)
+    }
+
+    pub(crate) fn push_frame_with_captions(
+        &mut self,
+        source: AudioSourceKind,
+        samples: &[f32],
+        speech_prob: f32,
+        show_partial: bool,
     ) -> TurnAction {
         if samples.is_empty() {
             return TurnAction::None;
@@ -255,10 +313,12 @@ impl TurnDetector {
                 self.pre_roll.push_back(s);
             }
 
+            // Let a short weak consonant or frame drop interrupt the onset without
+            // resetting the whole word. Decay quicker than speech can accumulate.
             self.onset_samples = if is_speech {
                 self.onset_samples + samples.len()
             } else {
-                0
+                self.onset_samples.saturating_sub(samples.len() * 2)
             };
             // Confirm continuous microphone speech before opening a turn. Pre-roll keeps
             // the start of the word while the detector rejects short background spikes.
@@ -268,12 +328,16 @@ impl TurnDetector {
             };
             if self.onset_samples >= onset_required {
                 self.active = true;
+                self.turn = self.turn.wrapping_add(1);
+                self.preview_pause = None;
                 self.active_source = source;
                 self.silence_accum_ms = 0;
                 self.voiced_samples = std::mem::take(&mut self.onset_samples);
                 self.samples_since_partial = self.voiced_samples;
                 self.utterance.clear();
                 self.utterance.extend(self.pre_roll.iter().copied());
+                self.last_voice_end = self.utterance.len();
+                self.last_preview_end = 0;
                 self.pre_roll.clear();
             }
             return TurnAction::None;
@@ -287,6 +351,7 @@ impl TurnDetector {
         self.samples_since_partial += samples.len();
         if is_speech {
             self.voiced_samples += samples.len();
+            self.last_voice_end = self.utterance.len();
         }
 
         let total_ms = ((self.utterance.len() as u64 * 1000) / u64::from(self.sample_rate)) as u32;
@@ -296,23 +361,68 @@ impl TurnDetector {
 
         if is_speech {
             self.silence_accum_ms = 0;
-            if self.samples_since_partial >= self.partial_interval_samples
+            if show_partial
+                && self.samples_since_partial >= self.partial_interval_samples
                 && self.voiced_samples >= self.sample_rate as usize / 10
             {
-                self.samples_since_partial = 0;
-                return TurnAction::EmitPartial {
-                    source: self.active_source,
-                    samples: self.utterance.clone(),
-                };
+                return self.emit_preview(&[]);
             }
             return TurnAction::None;
         }
 
         self.silence_accum_ms += frame_ms;
-        if self.silence_accum_ms >= self.silence_hangover_ms {
+        if self.silence_accum_ms >= self.effective_pause_ms() {
             return self.finalize_internal(&[]);
         }
+        if show_partial
+            && self.silence_accum_ms >= BOUNDARY_PREVIEW_PAUSE_MS
+            && self.needs_boundary_preview()
+        {
+            return self.emit_preview(&[]);
+        }
 
+        TurnAction::None
+    }
+
+    fn emit_preview(&mut self, tail: &[f32]) -> TurnAction {
+        self.samples_since_partial = 0;
+        self.last_preview_end = self.last_voice_end;
+        let mut samples = self.utterance.clone();
+        samples.extend_from_slice(tail);
+        TurnAction::EmitPartial {
+            source: self.active_source,
+            samples,
+            preview: TurnPreview {
+                turn: self.turn,
+                through_sample: self.last_voice_end,
+            },
+        }
+    }
+
+    /// When the last caption cuts off before the end of speech, decode the
+    /// tail during the pause so the endpoint sees the speaker's last words.
+    fn needs_boundary_preview(&self) -> bool {
+        self.active
+            && self.voiced_samples >= self.sample_rate as usize * 550 / 1000
+            && self.last_voice_end.saturating_sub(self.last_preview_end)
+                > self.sample_rate as usize * 320 / 1000
+    }
+
+    pub(crate) fn remaining_preview_gap(&self) -> Option<Duration> {
+        self.needs_boundary_preview().then(|| {
+            Duration::from_millis(u64::from(
+                BOUNDARY_PREVIEW_PAUSE_MS.saturating_sub(self.silence_accum_ms),
+            ))
+        })
+    }
+
+    pub(crate) fn preview_after_packet_gap(&mut self, gap: Duration, tail: &[f32]) -> TurnAction {
+        if self
+            .remaining_preview_gap()
+            .is_some_and(|deadline| gap >= deadline)
+        {
+            return self.emit_preview(tail);
+        }
         TurnAction::None
     }
 
@@ -333,7 +443,7 @@ impl TurnDetector {
 
     pub(crate) fn remaining_packet_gap(&self) -> Duration {
         Duration::from_millis(u64::from(
-            self.silence_hangover_ms
+            self.effective_pause_ms()
                 .saturating_sub(self.silence_accum_ms),
         ))
     }
@@ -359,6 +469,7 @@ impl TurnDetector {
         let source = self.active_source;
         let voiced_samples = std::mem::take(&mut self.voiced_samples);
         self.active = false;
+        self.preview_pause = None;
         self.silence_accum_ms = 0;
         self.samples_since_partial = 0;
         self.pre_roll.clear();
@@ -373,6 +484,44 @@ impl TurnDetector {
             samples: out,
         }
     }
+}
+
+/// Updates the acoustic cutoff for strong continuation or question cues.
+fn pause_from_preview(base_ms: u32, text: &str) -> Option<u32> {
+    let text = text.trim();
+    if text.ends_with(['?', '？', '؟']) {
+        return (text.split_whitespace().take(3).count() >= 3)
+            .then(|| base_ms.saturating_sub(400).clamp(950.min(base_ms), base_ms));
+    }
+    let last_word = text
+        .split(|ch: char| !ch.is_alphabetic())
+        .rfind(|word| !word.is_empty())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if text.ends_with([',', ':', '…', '—'])
+        || text.ends_with("...")
+        || matches!(
+            last_word.as_str(),
+            "and"
+                | "or"
+                | "but"
+                | "because"
+                | "if"
+                | "that"
+                | "to"
+                | "with"
+                | "for"
+                | "versus"
+                | "the"
+                | "a"
+                | "an"
+                | "about"
+                | "of"
+        )
+    {
+        return Some((base_ms + 850).min(5000));
+    }
+    None
 }
 
 /// Drops common Whisper hallucination strings generated on quiet background audio.
@@ -391,6 +540,108 @@ mod tests {
 
     fn frame(samples: usize, amplitude: f32) -> Vec<f32> {
         vec![amplitude; samples]
+    }
+
+    fn preview_for(detector: &mut TurnDetector) -> TurnPreview {
+        let source = AudioSourceKind::Loopback;
+        (0..25)
+            .find_map(|_| match detector.push_frame(source, &[0.2; 800], 0.9) {
+                TurnAction::EmitPartial { preview, .. } => Some(preview),
+                _ => None,
+            })
+            .expect("speech produced a preview")
+    }
+
+    #[test]
+    fn incomplete_phrase_survives_pause_then_new_speech_clears_the_old_hint() {
+        let mut detector = TurnDetector::new(16_000, 1200);
+        let source = AudioSourceKind::Loopback;
+        let preview = preview_for(&mut detector);
+        assert!(detector.consider_preview(preview, "How should we decide between this and"));
+        for _ in 0..30 {
+            assert_eq!(
+                detector.push_frame(source, &[0.0; 800], 0.0),
+                TurnAction::None
+            );
+        }
+        for _ in 0..8 {
+            detector.push_frame(source, &[0.2; 800], 0.9);
+        }
+        assert_eq!(detector.remaining_packet_gap(), Duration::from_millis(1200));
+        let (_, action) = detector.finish_after_packet_gap(Duration::from_millis(1200), &[]);
+        assert!(
+            matches!(action, TurnAction::FinalizeTurn { samples, .. } if samples.len() > 40_000)
+        );
+    }
+
+    #[test]
+    fn packetless_pause_requests_one_fresh_preview_before_committing() {
+        let mut detector = TurnDetector::new(16_000, 1800);
+        let source = AudioSourceKind::Loopback;
+        let old_preview = preview_for(&mut detector);
+        for _ in 0..9 {
+            detector.push_frame(source, &[0.2; 800], 0.9);
+        }
+        assert_eq!(
+            detector.remaining_preview_gap(),
+            Some(Duration::from_millis(160))
+        );
+        assert_eq!(
+            detector.preview_after_packet_gap(Duration::from_millis(100), &[]),
+            TurnAction::None
+        );
+        let TurnAction::EmitPartial { preview, .. } =
+            detector.preview_after_packet_gap(Duration::from_millis(160), &[])
+        else {
+            panic!("expected a fresh preview during the pause");
+        };
+        assert_ne!(old_preview, preview);
+        assert_eq!(detector.remaining_preview_gap(), None);
+        assert!(detector.consider_preview(preview, "What do we mean when we talk about"));
+        assert_eq!(detector.remaining_packet_gap(), Duration::from_millis(2650));
+    }
+
+    #[test]
+    fn an_early_question_mark_does_not_end_a_short_interrupted_phrase() {
+        let mut detector = TurnDetector::new(16_000, 1800);
+        let preview = preview_for(&mut detector);
+        assert!(detector.consider_preview(preview, "What do we mean?"));
+        assert_eq!(detector.remaining_packet_gap(), Duration::from_millis(2400));
+        assert_eq!(
+            detector.finish_after_packet_gap(Duration::from_millis(2050), &[]),
+            (false, TurnAction::None)
+        );
+    }
+
+    #[test]
+    fn complete_question_finalizes_sooner_without_reusing_a_previous_preview() {
+        let mut detector = TurnDetector::new(16_000, 1800);
+        for _ in 0..40 {
+            detector.push_frame(AudioSourceKind::Loopback, &[0.2; 800], 0.9);
+        }
+        let preview = preview_for(&mut detector);
+        assert!(detector.consider_preview(preview, "What were we talking about?"));
+        assert_eq!(detector.remaining_packet_gap(), Duration::from_millis(1400));
+        let (_, action) = detector.finish_after_packet_gap(Duration::from_millis(1400), &[]);
+        assert!(matches!(action, TurnAction::FinalizeTurn { .. }));
+        let fresh = preview_for(&mut detector);
+        assert_ne!(preview, fresh);
+        assert!(!detector.consider_preview(preview, "How would you start?"));
+        assert_eq!(detector.remaining_packet_gap(), Duration::from_millis(2400));
+    }
+
+    #[test]
+    fn weak_frame_during_mic_onset_keeps_fast_words() {
+        let mut detector = TurnDetector::new(16_000, 1800);
+        let frame = [0.04; 512];
+        let source = AudioSourceKind::Microphone;
+        for probability in [0.7, 0.7, 0.7, 0.1, 0.7, 0.7, 0.7, 0.7, 0.7] {
+            detector.push_frame(source, &frame, probability);
+        }
+        let TurnAction::FinalizeTurn { samples, .. } = detector.drain_with_tail(&[]) else {
+            panic!("a short dip must not lose the question");
+        };
+        assert_eq!(samples.len(), 9 * frame.len());
     }
 
     #[test]
@@ -445,6 +696,8 @@ mod tests {
     fn hallucination_filter_catches_common_artifacts_but_keeps_real_text() {
         assert!(is_whisper_hallucination("  Thanks for watching.  "));
         assert!(is_whisper_hallucination("[BLANK_AUDIO]"));
+        assert!(!is_whisper_hallucination("Thank you."));
+        assert!(!is_whisper_hallucination("You?"));
         assert!(!is_whisper_hallucination(
             "How does a B-tree handle page splits?"
         ));

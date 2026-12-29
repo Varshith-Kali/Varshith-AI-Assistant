@@ -8,7 +8,11 @@ import type { TranscriptLine } from './types';
 const LONG_TEXT =
   'Given an array of integers and a target, return the indices of the two numbers that add up to the target';
 
-function captionFor(line: TranscriptLine, onSolveTranscript = vi.fn()) {
+function captionFor(
+  line: TranscriptLine,
+  onSolveTranscript = vi.fn(),
+  microphoneTranscript?: TranscriptLine
+) {
   const target = document.createElement('div');
   document.body.appendChild(target);
   const instance = mount(AnswerDeck, {
@@ -18,6 +22,7 @@ function captionFor(line: TranscriptLine, onSolveTranscript = vi.fn()) {
       entries: [],
       activeIndex: 0,
       liveTranscript: line,
+      microphoneTranscript,
       listening: true,
       onChangeIndex: vi.fn(),
       onSubmitFollowUp: vi.fn(),
@@ -66,6 +71,30 @@ describe('AnswerDeck live caption', () => {
     });
     expect(caption.style.direction).toBe('');
     expect(caption.title).toBe(LONG_TEXT);
+    cleanup();
+  });
+
+  it('keeps microphone dictation separate from the question sent for an answer', () => {
+    const solve = vi.fn();
+    const speaker: TranscriptLine = {
+      id: 'speaker-final',
+      speaker: 'interviewer',
+      text: 'How does agentic AI work?',
+      timestamp: 1,
+      isFinal: true,
+    };
+    const mic: TranscriptLine = {
+      id: 'mic-final',
+      speaker: 'you',
+      text: 'Let me think about that.',
+      timestamp: 2,
+      isFinal: true,
+    };
+    const { target, cleanup } = captionFor(speaker, solve, mic);
+    const fields = [...target.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea')];
+    expect(fields.some((field) => field.value === mic.text)).toBe(true);
+    target.querySelector<HTMLButtonElement>('button[title="Send transcript to AI"]')?.click();
+    expect(solve).toHaveBeenCalledExactlyOnceWith(speaker.text);
     cleanup();
   });
 

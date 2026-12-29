@@ -26,6 +26,7 @@ pub struct WindowsAudioCapture {
     tx: UnboundedSender<AudioChunk>,
     err_tx: Option<UnboundedSender<(AudioSourceKind, String)>>,
     workers: Mutex<Option<RunningWorkers>>,
+    use_communications_output: bool,
 }
 
 impl WindowsAudioCapture {
@@ -33,6 +34,7 @@ impl WindowsAudioCapture {
         Self {
             tx,
             err_tx: None,
+            use_communications_output: false,
             workers: Mutex::new(None),
         }
     }
@@ -40,16 +42,19 @@ impl WindowsAudioCapture {
     pub fn with_error_channel(
         tx: UnboundedSender<AudioChunk>,
         err_tx: UnboundedSender<(AudioSourceKind, String)>,
+        use_communications_output: bool,
     ) -> Self {
         Self {
             tx,
             err_tx: Some(err_tx),
+            use_communications_output,
             workers: Mutex::new(None),
         }
     }
 
     fn spawn_stream(
         source: AudioSourceKind,
+        role: Role,
         stop: Arc<AtomicBool>,
         tx: UnboundedSender<AudioChunk>,
         err_tx: Option<UnboundedSender<(AudioSourceKind, String)>>,
@@ -57,7 +62,7 @@ impl WindowsAudioCapture {
         thread::spawn(move || {
             let result = match initialize_mta().ok() {
                 Ok(()) => {
-                    let result = follow_default_endpoint(source, &stop, &tx);
+                    let result = follow_default_endpoint(source, role, &stop, &tx);
                     deinitialize();
                     result
                 }
@@ -81,6 +86,7 @@ fn wave_format_is_float(fmt: &WaveFormat) -> bool {
 
 fn follow_default_endpoint(
     source: AudioSourceKind,
+    role: Role,
     stop: &AtomicBool,
     tx: &UnboundedSender<AudioChunk>,
 ) -> Result<(), String> {
@@ -92,8 +98,8 @@ fn follow_default_endpoint(
     let route_changed = Arc::new(AtomicBool::new(false));
     let mut callbacks = DeviceEventCallbacks::new();
     let changed = Arc::clone(&route_changed);
-    callbacks.set_default_device_callback(move |direction, role, _| {
-        if direction == device_dir && role == Role::Console {
+    callbacks.set_default_device_callback(move |direction, changed_role, _| {
+        if direction == device_dir && changed_role == role {
             changed.store(true, Ordering::Release);
         }
     });
@@ -106,7 +112,7 @@ fn follow_default_endpoint(
 
     supervise_capture(stop, RECOVERY_WINDOW, |stream_started| {
         let device = enumerator
-            .get_default_device(device_dir)
+            .get_default_device_for_role(device_dir, role)
             .map_err(|e| format!("no default {device_dir} audio endpoint: {e}"))?;
         let endpoint_id = device.get_id().map_err(|e| e.to_string())?;
         let mut last_check = Instant::now();
@@ -117,7 +123,7 @@ fn follow_default_endpoint(
             }
             last_check = Instant::now();
             enumerator
-                .get_default_device(device_dir)
+                .get_default_device_for_role(device_dir, role)
                 .and_then(|device| device.get_id())
                 .as_deref()
                 .ok()
@@ -134,12 +140,10 @@ fn supervise_capture(
     mut capture: impl FnMut(&mut Option<Instant>) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut first_failure = None;
-    let mut had_stream = false;
     let mut reported_outage = false;
     while !stop.load(Ordering::Acquire) {
         let mut stream_started = None;
         let result = capture(&mut stream_started);
-        had_stream |= stream_started.is_some();
         match result {
             // A clean exit is either an endpoint change or the user stopping.
             Ok(()) => {
@@ -154,15 +158,16 @@ fn supervise_capture(
                 }
                 let since = *first_failure.get_or_insert(now);
                 if now.duration_since(since) >= recovery_window {
-                    if !had_stream {
-                        return Err(format!("could not open the default audio device: {err}"));
-                    }
                     if !reported_outage {
                         warn!(error = %err, "WASAPI endpoint unavailable; continuing to reconnect");
                         reported_outage = true;
                     }
                 }
-                thread::sleep(RETRY_INTERVAL);
+                thread::sleep(if reported_outage {
+                    ENDPOINT_CHECK_INTERVAL
+                } else {
+                    RETRY_INTERVAL
+                });
             }
         }
     }
@@ -312,6 +317,7 @@ impl AudioCapture for WindowsAudioCapture {
         if enable_mic {
             handles.push(Self::spawn_stream(
                 AudioSourceKind::Microphone,
+                Role::Console,
                 Arc::clone(&stop),
                 self.tx.clone(),
                 self.err_tx.clone(),
@@ -320,6 +326,11 @@ impl AudioCapture for WindowsAudioCapture {
         if enable_loopback {
             handles.push(Self::spawn_stream(
                 AudioSourceKind::Loopback,
+                if self.use_communications_output {
+                    Role::Communications
+                } else {
+                    Role::Console
+                },
                 Arc::clone(&stop),
                 self.tx.clone(),
                 self.err_tx.clone(),
@@ -381,11 +392,20 @@ mod tests {
     }
 
     #[test]
-    fn an_unavailable_endpoint_still_reports_an_error_after_recovery_expires() {
+    fn initial_endpoint_can_arrive_after_the_recovery_window() {
         let stop = AtomicBool::new(false);
-        let error = supervise_capture(&stop, Duration::ZERO, |_| Err("no output device".into()))
-            .expect_err("the application must still report a device that never recovers");
-        assert!(error.contains("no output device"));
+        let mut attempts = 0;
+        supervise_capture(&stop, Duration::ZERO, |started| {
+            attempts += 1;
+            if attempts == 1 {
+                return Err("no output device".into());
+            }
+            *started = Some(Instant::now());
+            stop.store(true, Ordering::Release);
+            Ok(())
+        })
+        .expect("capture must keep waiting for the first endpoint");
+        assert_eq!(attempts, 2);
     }
 
     #[test]

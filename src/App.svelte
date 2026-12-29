@@ -89,7 +89,19 @@
   let githubStats = $state<GitHubRepoStats | null>(null);
   let settingsVisible = $state(false);
   let githubStatsRequested = false;
-  let liveTranscript = $state<TranscriptLine | null>(null);
+  let microphoneTranscript = $state<TranscriptLine | null>(null);
+  let speakerTranscript = $state<TranscriptLine | null>(null);
+  const liveTranscript = $derived(
+    settings.audioSourceMode === 'mic'
+      ? microphoneTranscript
+      : settings.audioSourceMode === 'dual'
+        ? speakerTranscript ?? microphoneTranscript
+        : speakerTranscript
+  );
+  function resetVoiceTranscripts() {
+    speakerTranscript = null;
+    microphoneTranscript = null;
+  }
   let fileDragActive = $state(false);
   let dropFeedback = $state<string | null>(null);
   let collapsePopoversTick = $state(0);
@@ -128,6 +140,8 @@
     const sig = [
       settings.sttEngine,
       settings.whisperModel,
+      settings.whisperLanguage,
+      voiceReadiness.ready,
       settings.geminiLiveModel,
       settings.audioSourceMode,
       installed,
@@ -217,7 +231,7 @@
       { jumpToLatestOnChange }
     );
     chatSessions = synced.sessions;
-    if (activeChatId !== synced.activeChatId) liveTranscript = null;
+    if (activeChatId !== synced.activeChatId) resetVoiceTranscripts();
     activeChatId = synced.activeChatId;
     activeIndex = synced.activeIndex;
   }
@@ -389,6 +403,7 @@
 
     const unlistenPromise = Promise.all([
       hud.onSettingsUpdated((next) => {
+        if (settings.audioSourceMode !== next.audioSourceMode) resetVoiceTranscripts();
         settings = next;
         void refreshLiveReadiness();
       }),
@@ -399,7 +414,7 @@
         apiKeysConfigured = keys;
       }),
       hud.onListeningChanged((nextListening) => {
-        if (nextListening && !listening) liveTranscript = null;
+        if (nextListening && !listening) resetVoiceTranscripts();
         listening = nextListening;
       }),
       hud.onAudioError((msg) => {
@@ -466,7 +481,9 @@
         streamBatch.push(delta);
       }),
       hud.onTranscriptLine((line) => {
-        if (!line.sessionId || line.sessionId === activeChatId) liveTranscript = line;
+        if (line.sessionId && line.sessionId !== activeChatId) return;
+        if (line.speaker === 'interviewer') speakerTranscript = line;
+        else microphoneTranscript = line;
       }),
       hud.onShortcutSnap(() => {
         if (surface === 'pill') {
@@ -484,7 +501,7 @@
       hud.onPanicWipe(() => {
         streamBatch.reset();
         screenshotCount = 0;
-        liveTranscript = null;
+        resetVoiceTranscripts();
         listening = false;
         answerOpen = false;
         activeIndex = 0;
@@ -601,6 +618,7 @@
   }
 
   async function saveSettings(next: AppSettings) {
+    if (settings.audioSourceMode !== next.audioSourceMode) resetVoiceTranscripts();
     settings = next;
     try {
       // The backend restarts a running listener when a voice setting changes, for every window.
@@ -694,6 +712,7 @@
     {entries}
     {activeIndex}
     {liveTranscript}
+    {microphoneTranscript}
     {listening}
     {voiceBlockedReason}
     {aiBlockedReason}
